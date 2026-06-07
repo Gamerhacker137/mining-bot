@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "notes": "",
+  "base": "https://raw.githubusercontent.com/Gamerhacker137/mining-bot/main/",
+  "files": [
+    "mining_bot.py",
+    "README.md",
+    "requirements.txt",
+    "setup.bat",
+    "run.bat",
+    "MiningBot.bat",
+    "version.json"
+  ]
+}

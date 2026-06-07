@@ -1,0 +1,15 @@
+# Allow-list: ignore everything, then re-include ONLY the public bundle.
+# Keeps dev files (index.html, _*.py, test scripts), the build zip, and your
+# personal calibration.json OUT of the public repo.
+/*
+!/.gitignore
+!/mining_bot.py
+!/README.md
+!/requirements.txt
+!/setup.bat
+!/run.bat
+!/MiningBot.bat
+!/version.json
+!/templates/
+/templates/*
+!/templates/*.png
