@@ -149,10 +149,12 @@ CONFIG = {
     ],
     # HUD watchers = "eat THIS until the bar is full". Calibrate region+colour with
     # --autocare-test/--box-picker. `low_frac` = start eating below this; `full_frac` =
-    # stop at/above this; `max_uses` = safety cap per refill.
+    # stop at/above this; `max_uses` = safety cap per refill. OUT-OF-STOCK: if a use
+    # doesn't raise the bar, the bot assumes you've run out and skips that stat for
+    # `out_retry` seconds (default 600) so it stops interrupting mining.
     "autocare_watch": [],
     #   {"name":"food","on":true,"key":"9","region":{"left":..,"top":..,"width":..,"height":..},
-    #    "lo":[H,S,V],"hi":[H,S,V],"low_frac":0.5,"full_frac":0.9,"max_uses":12}
+    #    "lo":[H,S,V],"hi":[H,S,V],"low_frac":0.5,"full_frac":0.9,"max_uses":12,"out_retry":600}
 }
 
 
@@ -268,6 +270,8 @@ def autocare_needed(sct):
         if w.get("on", True) and w.get("key"):
             if now - last.get("r:" + w["name"], 0.0) < w.get("cooldown", 20):
                 continue                                       # just refilled this one; don't re-trigger
+            if now - last.get("out:" + w["name"], 0.0) < w.get("out_retry", 600):
+                continue                                       # out of stock -> don't interrupt mining
             try:
                 if _fill_frac(sct, w["region"], w["lo"], w["hi"]) < w.get("low_frac", 0.5):
                     return True
@@ -310,7 +314,7 @@ def autocare_service(sct, should_stop=None):
         if frac >= low:
             continue
         print(f"\n[auto-care] {w['name']} at {frac:.0%} -> eating to {full:.0%}")
-        uses, maxu = 0, w.get("max_uses", 12)
+        uses, maxu, prev = 0, w.get("max_uses", 12), frac
         while frac < full and uses < maxu:
             if not press_wait(w["key"]):
                 return
@@ -320,6 +324,12 @@ def autocare_service(sct, should_stop=None):
             except Exception:
                 break
             print(f"  {w['name']} = {frac:.0%}  (use {uses})")
+            if frac <= prev + 0.02:                            # bar didn't rise -> OUT of stock / can't use
+                print(f"[auto-care] {w['name']} didn't go up -- looks like you're OUT of "
+                      f"{w['name']}; skipping it for {int(w.get('out_retry', 600) / 60)} min")
+                last["out:" + w["name"]] = time.time()
+                break
+            prev = frac
         last["r:" + w["name"]] = time.time()                   # cooldown so it doesn't re-trigger
         print(f"[auto-care] {w['name']} now {frac:.0%}")
 
