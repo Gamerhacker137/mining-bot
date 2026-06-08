@@ -1262,7 +1262,13 @@ def autocare_run(should_stop=None):
     if not CONFIG.get("autocare"):
         print("NOTE: auto-care master switch is OFF -- enable it (GUI or calibration.json) first.")
     on = [i["name"] for i in CONFIG.get("autocare_items", []) if i.get("on") and i.get("key")]
-    print(f"Auto-care running (no mining). Active timers: {', '.join(on) or 'none'}. Ctrl+C to stop.")
+    print(f"Auto-care running (no mining). Active timers: {', '.join(on) or 'none'}.")
+    print(">>> SWITCH TO THE GAME WINDOW NOW <<< starting in 6s so the keys reach the game.")
+    for _ in range(30):                                        # 6s grace to focus the game
+        if should_stop is not None and should_stop():
+            return
+        time.sleep(0.2)
+    print("auto-care active. Ctrl+C to stop.")
     with mss.mss() as sct:
         try:
             while True:
@@ -1294,7 +1300,9 @@ def autocare_test():
                 for w in watch:
                     try:
                         f = _fill_frac(sct, w["region"], w["lo"], w["hi"])
-                        parts.append(f"{w['name']}={f:.2f}{' <LOW' if f < w.get('min_frac', 0.3) else ''}")
+                        low, full = w.get("low_frac", 0.5), w.get("full_frac", 0.9)
+                        tag = " LOW->eat" if f < low else (" full" if f >= full else "")
+                        parts.append(f"{w['name']}={f:.2f}{tag}")
                     except Exception:
                         parts.append(f"{w['name']}=ERR")
                 print("\r" + "   ".join(parts) + "        ", end="", flush=True)
