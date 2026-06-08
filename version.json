@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
-  "notes": "",
+  "version": "1.0.1",
+  "notes": "Ring calibration fix, box-the-ring, auto-care eat/drink to full, freeze-lead, start/stop hotkey, cold-start stop fix.",
   "base": "https://raw.githubusercontent.com/Gamerhacker137/mining-bot/main/",
   "files": [
     "mining_bot.py",

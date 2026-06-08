@@ -51,7 +51,7 @@ except Exception:                             # fallback (may not register in-ga
 # Version + auto-update. UPDATE_MANIFEST_URL is the RAW url of a version.json you host
 # (e.g. on GitHub). Empty = updates disabled. The check downloads newer files over the
 # old ones (backing up mining_bot.py to .bak). See --update / the GUI "Check for updates".
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/Gamerhacker137/mining-bot/main/version.json"
 
 
@@ -698,6 +698,7 @@ def run(debug=False, should_stop=None):
     restart_t = 0.0
     need_refill = False                           # auto-care: a stat is low -> break off and eat
     last_care_check = 0.0
+    seen_ring = False                             # have we ever seen the ring? (don't "finish" at cold start)
 
     with mss.mss() as sct:
         while True:
@@ -723,6 +724,7 @@ def run(debug=False, should_stop=None):
             # you restart). On a fail we steer `lead` toward surviving a higher combo.
             if z_start is not None:
                 gone_since = None
+                seen_ring = True                                   # mining has actually started
                 if pending is not None:
                     moved = abs((z_start - pending["zone"] + math.pi) % TAU - math.pi)
                     if moved > math.radians(12):                       # zone jumped = next round = HIT
@@ -733,7 +735,7 @@ def run(debug=False, should_stop=None):
                 if gone_since is None:
                     gone_since = t
                 elif (t - gone_since) > CONFIG["fail_gone"]:
-                    if CONFIG["detect_finished"] and not craft_queue_present(sct):
+                    if CONFIG["detect_finished"] and seen_ring and not craft_queue_present(sct):
                         print(f"\ncrafting finished (combo x{combo}) - stopping.")   # queue gone = DONE
                         return
                     if need_refill:
