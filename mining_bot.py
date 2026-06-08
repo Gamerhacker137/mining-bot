@@ -1590,7 +1590,39 @@ def launch_gui():
                                                                CONFIG.get("autocare_watch", []))})
         log("Saved auto-care settings.")
 
+    # --- global start/stop hotkey (works while the GAME is focused) ------
+    HOTKEYS = {"F6": 0x75, "F7": 0x76, "F8": 0x77, "F9": 0x78, "F10": 0x79,
+               "F11": 0x7A, "F12": 0x7B, "Home": 0x24, "End": 0x23,
+               "Insert": 0x2D, "Delete": 0x2E, "Pause": 0x13}
+    hk = {"vk": HOTKEYS.get(_read_calib().get("hotkey", "F8"), 0x77), "down": False}
+
+    def toggle_bot():
+        (stop_bot if state["thread"] else start_bot)()
+
+    def on_hotkey_change(*_):
+        hk["vk"] = HOTKEYS.get(v_hotkey.get(), 0x77)
+        _write_calib_keys({"hotkey": v_hotkey.get()})
+        log(f"Start/stop hotkey set to {v_hotkey.get()}.")
+
+    def hotkey_poll():
+        import ctypes
+        user32 = ctypes.windll.user32
+        while not closing["v"]:
+            try:
+                pressed = bool(user32.GetAsyncKeyState(hk["vk"]) & 0x8000)
+            except Exception:
+                pressed = False
+            if pressed and not hk["down"]:
+                hk["down"] = True
+                root.after(0, toggle_bot)                 # run on the Tk thread
+            elif not pressed:
+                hk["down"] = False
+            time.sleep(0.04)
+
+    closing = {"v": False}
+
     def on_close():
+        closing["v"] = True
         stop_event.set()
         root.after(150, root.destroy)
 
@@ -1608,6 +1640,16 @@ def launch_gui():
     start_btn.pack(side="left", expand=True, fill="x", padx=3)
     stop_btn = ttk.Button(runbar, text="■  STOP", command=stop_bot, state="disabled")
     stop_btn.pack(side="left", expand=True, fill="x", padx=3)
+
+    hkbar = ttk.Frame(root); hkbar.pack(fill="x", **pad)
+    ttk.Label(hkbar, text="Start/Stop hotkey (works while in-game):").pack(side="left")
+    _hk0 = _read_calib().get("hotkey", "F8")
+    v_hotkey = tk.StringVar(value=_hk0 if _hk0 in HOTKEYS else "F8")
+    hk_combo = ttk.Combobox(hkbar, textvariable=v_hotkey, width=8, state="readonly",
+                            values=list(HOTKEYS.keys()))
+    hk_combo.pack(side="left", padx=6)
+    hk_combo.bind("<<ComboboxSelected>>", on_hotkey_change)
+    threading.Thread(target=hotkey_poll, daemon=True).start()   # global key listener
 
     opt = ttk.LabelFrame(root, text="Options")
     opt.pack(fill="x", **pad)

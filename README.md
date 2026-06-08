@@ -38,6 +38,8 @@ and untick those options in the control panel.
 - Double-click **`MiningBot.bat`** to open the control panel, then press **START**.
 - Get the minigame on screen, then let it play. The first miss is normal — that's it
   auto-tuning its timing to your latency. Press **STOP** any time.
+- **Start/Stop hotkey:** pick a key (default **F8**) in the control panel — it toggles
+  the bot **even while the game is focused**, so you don't have to alt-tab.
 
 The control panel also has buttons to re-calibrate, preview detection, test the restart
 clicks, and check craft-queue detection — no command line needed.
