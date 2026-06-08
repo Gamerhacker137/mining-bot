@@ -1319,7 +1319,14 @@ def launch_gui():
     import tkinter as tk
     from tkinter import ttk, scrolledtext, messagebox
 
+    # Child tools (wizard, tests, box picker) need a REAL console to show. If the GUI
+    # was started with pythonw.exe (windowless, e.g. via MiningBot.bat), swap to the
+    # console python.exe so CREATE_NEW_CONSOLE actually opens a visible window.
     PY = sys.executable
+    if os.path.basename(PY).lower() == "pythonw.exe":
+        _cand = os.path.join(os.path.dirname(PY), "python.exe")
+        if os.path.exists(_cand):
+            PY = _cand
     SCRIPT = os.path.abspath(__file__)
     NEWCON = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 
@@ -1500,10 +1507,12 @@ def launch_gui():
         ttk.Entry(row, textvariable=v_key, width=6).grid(row=0, column=2, padx=4)
         ttk.Entry(row, textvariable=v_every, width=10).grid(row=0, column=3, sticky="w")
         care_vars[name] = {"on": v_on, "key": v_key, "every": v_every}
-    crow = ttk.Frame(care); crow.pack(fill="x", padx=8, pady=(2, 4))
+    crow = ttk.Frame(care); crow.pack(fill="x", padx=8, pady=(2, 2))
     ttk.Button(crow, text="Save auto-care", command=lambda: save_autocare()).pack(side="left")
-    ttk.Checkbutton(crow, text="Auto-care only (no mining) when I press START",
-                    variable=v_careonly).pack(side="left", padx=12)
+    ttk.Button(crow, text="HUD test (emergency heal)",
+               command=lambda: launch_tool(["--autocare-test"], "Auto-care HUD test")).pack(side="left", padx=8)
+    ttk.Checkbutton(care, text="Auto-care only (no mining) when I press START",
+                    variable=v_careonly).pack(anchor="w", padx=10, pady=(0, 4))
 
     cal = ttk.LabelFrame(root, text="Setup & calibration  (each opens its own window)")
     cal.pack(fill="x", **pad)
@@ -1515,7 +1524,6 @@ def launch_gui():
         ("Test restart clicks", ["--restart-test"]),
         ("Craft-queue test", ["--craftq-test"]),
         ("Box picker", ["--box-picker"]),
-        ("Auto-care HUD test", ["--autocare-test"]),
     ]
     for i, (label, args) in enumerate(tools):
         ttk.Button(grid, text=label, command=lambda a=args, l=label: launch_tool(a, l)
