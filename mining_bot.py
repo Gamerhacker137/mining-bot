@@ -85,6 +85,11 @@ CONFIG = {
     # Aim point inside the zone, 0 = entry .. 1 = exit (champion `aim`, ~0.5).
     "aim": 0.5,
 
+    # Live lead auto-tune. True = hill-climb `lead` each fail to chase the best combo
+    # (good for FINDING your latency). False = FREEZE at the value above / champion.json
+    # (good once you've found it -- no noisy wandering). Toggle in the GUI.
+    "tune_lead": True,
+
     # Don't re-press within this window after a press (debounce), seconds.
     "cooldown": 0.45,
 
@@ -221,7 +226,7 @@ def load_calibration(path=CALIB_PATH):
     CONFIG["region"] = reg
     for key in ("r_inner", "r_outer", "red", "blue",
                 "restart_clicks", "craftq_region", "lead", "aim",
-                "restart", "detect_finished",
+                "restart", "detect_finished", "tune_lead",
                 "autocare", "autocare_hold", "autocare_items", "autocare_watch"):
         if key in data:
             CONFIG[key] = data[key]
@@ -743,12 +748,15 @@ def run(debug=False, should_stop=None):
                             restart_t = time.time(); awaiting_restart = True
                     elif combo > 0 or pending is not None:             # a real FAIL (missed)
                         games += 1
-                        if combo <= prev_combo:                        # didn't beat last game -> turn around
-                            lead_dir = -lead_dir
-                            lead_step = max(0.001, lead_step * 0.75)    # refine: ever-smaller steps
-                        lead = min(0.35, max(0.0, lead + lead_dir * lead_step))
-                        print(f"\nFAIL at combo x{combo}  ->  lead={lead*1000:.0f} ms   "
-                              f"(game {games}, prev combo x{max(prev_combo, 0)})")
+                        if CONFIG.get("tune_lead", True):              # live hill-climb (explore)
+                            if combo <= prev_combo:                    # didn't beat last game -> turn around
+                                lead_dir = -lead_dir
+                                lead_step = max(0.001, lead_step * 0.75)   # refine: ever-smaller steps
+                            lead = min(0.35, max(0.0, lead + lead_dir * lead_step))
+                            print(f"\nFAIL at combo x{combo}  ->  lead={lead*1000:.0f} ms   "
+                                  f"(game {games}, prev combo x{max(prev_combo, 0)})")
+                        else:                                          # frozen: keep the champion lead
+                            print(f"\nFAIL at combo x{combo}  (lead frozen at {lead*1000:.0f} ms, game {games})")
                         prev_combo = combo
                         combo = 0; pending = None; gone_since = None
                         if CONFIG["restart"]:
@@ -1557,7 +1565,8 @@ def launch_gui():
 
     def save_opts():
         _write_calib_keys({"restart": bool(v_restart.get()),
-                           "detect_finished": bool(v_finish.get())})
+                           "detect_finished": bool(v_finish.get()),
+                           "tune_lead": bool(v_tune.get())})
 
     def save_autocare():
         items = []
@@ -1604,11 +1613,14 @@ def launch_gui():
     opt.pack(fill="x", **pad)
     v_restart = tk.BooleanVar(value=restart_default)
     v_finish = tk.BooleanVar(value=finish_default)
+    v_tune = tk.BooleanVar(value=bool(CONFIG.get("tune_lead", True)))
     v_debug = tk.BooleanVar(value=False)
     ttk.Checkbutton(opt, text="Auto-restart after a miss", variable=v_restart,
                     command=save_opts).pack(anchor="w", padx=8, pady=1)
     ttk.Checkbutton(opt, text="Stop when crafting finishes", variable=v_finish,
                     command=save_opts).pack(anchor="w", padx=8, pady=1)
+    ttk.Checkbutton(opt, text="Auto-tune lead (uncheck = freeze at champion value)",
+                    variable=v_tune, command=save_opts).pack(anchor="w", padx=8, pady=1)
     ttk.Checkbutton(opt, text="Debug logging (show detection each frame)",
                     variable=v_debug).pack(anchor="w", padx=8, pady=1)
 
