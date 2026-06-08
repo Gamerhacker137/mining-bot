@@ -135,17 +135,24 @@ CONFIG = {
     #   - an optional HUD WATCHER: press the key when a watched stat's coloured fill in
     #     its screen region drops below min_frac. Calibrate region+colour+threshold with
     #     --autocare-test (live fractions). Empty list = timers only.
-    # Auto-care only fires BETWEEN skill-checks (when no ring is up) so it never
-    # disrupts a press; use keys OUTSIDE 1-4 (those are the skill-check keys).
+    # Eating/drinking/healing CANNOT happen during a skill-check and each use plays a
+    # ~10s lock animation. So auto-care runs as an INTERRUPT at a natural stop (after a
+    # fail, before the restart): the minigame is already stopped, the bot eats/drinks/
+    # heals each low stat UP TO FULL (reading the HUD bar), then restarts the minigame.
+    # Use keys OUTSIDE 1-4 (those are the skill-check keys).
     "autocare": False,               # master on/off
-    "autocare_items": [              # timer-based use; each toggles independently via "on"
+    "autocare_hold": 10.0,           # seconds one eat/drink/heal animation takes (wait per use)
+    "autocare_items": [              # simple TIMER use (one press at the next stop if due)
         {"name": "food",  "on": False, "key": "", "every": 300},   # e.g. "key":"9", every 5 min
         {"name": "water", "on": False, "key": "", "every": 300},
-        {"name": "heal",  "on": False, "key": "", "every": 0},      # heal: usually emergency-only (0 = no timer)
+        {"name": "heal",  "on": False, "key": "", "every": 0},      # 0 = no timer
     ],
-    "autocare_watch": [],            # emergency HUD watchers (calibrate, then add here):
-    #   {"name":"health","key":"8","region":{"left":..,"top":..,"width":..,"height":..},
-    #    "lo":[H,S,V],"hi":[H,S,V],"min_frac":0.35,"cooldown":15}
+    # HUD watchers = "eat THIS until the bar is full". Calibrate region+colour with
+    # --autocare-test/--box-picker. `low_frac` = start eating below this; `full_frac` =
+    # stop at/above this; `max_uses` = safety cap per refill.
+    "autocare_watch": [],
+    #   {"name":"food","on":true,"key":"9","region":{"left":..,"top":..,"width":..,"height":..},
+    #    "lo":[H,S,V],"hi":[H,S,V],"low_frac":0.5,"full_frac":0.9,"max_uses":12}
 }
 
 
@@ -212,7 +219,7 @@ def load_calibration(path=CALIB_PATH):
     for key in ("r_inner", "r_outer", "red", "blue",
                 "restart_clicks", "craftq_region", "lead", "aim",
                 "restart", "detect_finished",
-                "autocare", "autocare_items", "autocare_watch"):
+                "autocare", "autocare_hold", "autocare_items", "autocare_watch"):
         if key in data:
             CONFIG[key] = data[key]
     scr = data.get("screen", {})
@@ -249,33 +256,82 @@ def _fill_frac(sct, region, lo, hi):
     return cv2.countNonZero(m) / float(r.shape[0] * r.shape[1])
 
 
-def auto_care_step(sct, last, now):
-    """Keep the character fed/hydrated/alive by pressing hotbar keys. Called each frame
-    from run() (only between skill-checks). `last` is a dict of last-fire timestamps.
-    Timer items fire every `every` seconds; HUD watchers fire when a stat's fill drops
-    below min_frac (rate-limited by `cooldown`)."""
+def autocare_needed(sct):
+    """True if any auto-care use is due right now -- a HUD watcher below its low_frac, or
+    a timer item past its interval. Cheap; called each frame to decide whether to break
+    off mining and refill. `last` timestamps live on CONFIG so timers persist across calls."""
+    if not CONFIG.get("autocare"):
+        return False
+    last = CONFIG.setdefault("_autocare_last", {})
+    now = time.time()
+    for w in CONFIG.get("autocare_watch", []):
+        if w.get("on", True) and w.get("key"):
+            if now - last.get("r:" + w["name"], 0.0) < w.get("cooldown", 20):
+                continue                                       # just refilled this one; don't re-trigger
+            try:
+                if _fill_frac(sct, w["region"], w["lo"], w["hi"]) < w.get("low_frac", 0.5):
+                    return True
+            except Exception:
+                pass
+    for it in CONFIG.get("autocare_items", []):
+        if it.get("on") and it.get("key") and it.get("every"):
+            if now - last.get("t:" + it["name"], 0.0) >= it["every"]:
+                return True
+    return False
+
+
+def autocare_service(sct, should_stop=None):
+    """Do a full feed/hydrate/heal pass. Call this ONLY when the minigame is stopped
+    (no ring up). For each HUD watcher below low_frac, press its key repeatedly -- waiting
+    out the ~10s animation each time -- until the bar reads full_frac (or max_uses). Timer
+    items get a single press if due. Blocks for the animations; honours should_stop."""
     if not CONFIG.get("autocare"):
         return
-    for it in CONFIG.get("autocare_items", []):                # fixed-interval use
-        key, every = it.get("key"), it.get("every", 0)
-        if not it.get("on") or not key or not every:           # each item toggles independently
-            continue
-        tag = "t:" + it["name"]
-        if now - last.get(tag, 0.0) >= every:
-            keyboard.press(key); last[tag] = now
-            print(f"\n[auto-care] timer: {it['name']} -> press '{key}'")
-    for w in CONFIG.get("autocare_watch", []):                 # emergency HUD watchers
-        key = w.get("key")
-        if not w.get("on", True) or not key:
+    last = CONFIG.setdefault("_autocare_last", {})
+    hold = CONFIG.get("autocare_hold", 10.0)
+
+    def press_wait(key):                                       # press, then wait out the animation
+        keyboard.press(key)
+        steps = max(1, int(hold / 0.2))
+        for _ in range(steps):
+            if should_stop is not None and should_stop():
+                return False
+            time.sleep(0.2)
+        return True
+
+    for w in CONFIG.get("autocare_watch", []):                # HUD watchers -> eat to FULL
+        if not w.get("on", True) or not w.get("key"):
             continue
         try:
             frac = _fill_frac(sct, w["region"], w["lo"], w["hi"])
         except Exception:
             continue
-        tag = "w:" + w["name"]
-        if frac < w.get("min_frac", 0.3) and now - last.get(tag, 0.0) >= w.get("cooldown", 15):
-            keyboard.press(key); last[tag] = now
-            print(f"\n[auto-care] LOW {w['name']} ({frac:.0%}) -> press '{key}'")
+        low, full = w.get("low_frac", 0.5), w.get("full_frac", 0.9)
+        if frac >= low:
+            continue
+        print(f"\n[auto-care] {w['name']} at {frac:.0%} -> eating to {full:.0%}")
+        uses, maxu = 0, w.get("max_uses", 12)
+        while frac < full and uses < maxu:
+            if not press_wait(w["key"]):
+                return
+            uses += 1
+            try:
+                frac = _fill_frac(sct, w["region"], w["lo"], w["hi"])
+            except Exception:
+                break
+            print(f"  {w['name']} = {frac:.0%}  (use {uses})")
+        last["r:" + w["name"]] = time.time()                   # cooldown so it doesn't re-trigger
+        print(f"[auto-care] {w['name']} now {frac:.0%}")
+
+    now = time.time()
+    for it in CONFIG.get("autocare_items", []):                # timer items -> single press if due
+        if not it.get("on") or not it.get("key") or not it.get("every"):
+            continue
+        if now - last.get("t:" + it["name"], 0.0) >= it["every"]:
+            print(f"\n[auto-care] timer: {it['name']} -> press '{it['key']}'")
+            if not press_wait(it["key"]):
+                return
+            last["t:" + it["name"]] = now
 
 
 def mask_for(hsv, ranges):
@@ -624,7 +680,8 @@ def run(debug=False, should_stop=None):
     pending = None                               # {"zone":..,"deadline":..} press in flight (debounce)
     awaiting_restart = False                      # clicked restart, waiting for the ring to return
     restart_t = 0.0
-    care_last = {}                                # auto-care last-fire timestamps
+    need_refill = False                           # auto-care: a stat is low -> break off and eat
+    last_care_check = 0.0
 
     with mss.mss() as sct:
         while True:
@@ -635,10 +692,12 @@ def run(debug=False, should_stop=None):
             frame = grab(sct, CONFIG["region"])
             needle, z_start, z_arc, _ = detect(frame)
 
-            # keep fed/hydrated/alive -- only between skill-checks (no ring up) so it
-            # can't disrupt a press; harmless no-op unless CONFIG['autocare'] is on.
-            if z_start is None:
-                auto_care_step(sct, care_last, t)
+            # auto-care can't happen during a skill-check, so when a stat goes low we set
+            # need_refill, STOP solving (below) to let the game end, then eat-to-full +
+            # restart at the stop. Throttled so we don't read the HUD every frame.
+            if CONFIG.get("autocare") and not awaiting_restart and t - last_care_check > 0.4:
+                need_refill = autocare_needed(sct)
+                last_care_check = t
 
             # --- judge by how the round resolves -----------------------------
             # The zone JUMPING to a new spot = the round advanced = a HIT, so the
@@ -657,23 +716,34 @@ def run(debug=False, should_stop=None):
             else:
                 if gone_since is None:
                     gone_since = t
-                # ring gone long enough, and we were actually mid-game = a FAIL
-                elif (t - gone_since) > CONFIG["fail_gone"] and (combo > 0 or pending is not None):
+                elif (t - gone_since) > CONFIG["fail_gone"]:
                     if CONFIG["detect_finished"] and not craft_queue_present(sct):
                         print(f"\ncrafting finished (combo x{combo}) - stopping.")   # queue gone = DONE
                         return
-                    games += 1                                         # queue still up = a real FAIL
-                    if combo <= prev_combo:                            # didn't beat last game -> turn around
-                        lead_dir = -lead_dir
-                        lead_step = max(0.001, lead_step * 0.75)       # refine: ever-smaller steps
-                    lead = min(0.35, max(0.0, lead + lead_dir * lead_step))
-                    print(f"\nFAIL at combo x{combo}  ->  lead={lead*1000:.0f} ms   "
-                          f"(game {games}, prev combo x{max(prev_combo, 0)})")
-                    prev_combo = combo
-                    combo = 0; pending = None; gone_since = None
-                    if CONFIG["restart"]:
-                        restart_minigame()
-                        restart_t = time.time(); awaiting_restart = True
+                    if need_refill:
+                        # We stopped ON PURPOSE to eat -- NOT a real miss, so don't tune
+                        # lead. Eat/drink/heal to full while stopped, then restart.
+                        print(f"\n[auto-care] stopping minigame to refill (combo was x{combo})")
+                        combo = 0; pending = None; gone_since = None
+                        autocare_service(sct, should_stop)
+                        need_refill = False
+                        if CONFIG["restart"]:
+                            restart_minigame()
+                            restart_t = time.time(); awaiting_restart = True
+                    elif combo > 0 or pending is not None:             # a real FAIL (missed)
+                        games += 1
+                        if combo <= prev_combo:                        # didn't beat last game -> turn around
+                            lead_dir = -lead_dir
+                            lead_step = max(0.001, lead_step * 0.75)    # refine: ever-smaller steps
+                        lead = min(0.35, max(0.0, lead + lead_dir * lead_step))
+                        print(f"\nFAIL at combo x{combo}  ->  lead={lead*1000:.0f} ms   "
+                              f"(game {games}, prev combo x{max(prev_combo, 0)})")
+                        prev_combo = combo
+                        combo = 0; pending = None; gone_since = None
+                        if CONFIG["restart"]:
+                            autocare_service(sct, should_stop)         # also top up at a real stop if low
+                            restart_minigame()
+                            restart_t = time.time(); awaiting_restart = True
 
             # --- a restart click that didn't land: try again -----------------
             if awaiting_restart:
@@ -721,7 +791,8 @@ def run(debug=False, should_stop=None):
             else:
                 cached_num = None                # ring gone -> forget the number
 
-            if needle is not None and z_start is not None and abs(omega) > 1e-3:
+            if needle is not None and z_start is not None and abs(omega) > 1e-3 and not need_refill:
+                # (need_refill suppresses solving so the game ends and we can eat)
                 # project the needle forward by the press lead, then measure how far
                 # it has travelled INTO the zone from the entry edge, in the needle's
                 # actual direction of travel -- so 'aim' means the same physical point
@@ -1182,13 +1253,13 @@ def autocare_run(should_stop=None):
         print("NOTE: auto-care master switch is OFF -- enable it (GUI or calibration.json) first.")
     on = [i["name"] for i in CONFIG.get("autocare_items", []) if i.get("on") and i.get("key")]
     print(f"Auto-care running (no mining). Active timers: {', '.join(on) or 'none'}. Ctrl+C to stop.")
-    last = {}
     with mss.mss() as sct:
         try:
             while True:
                 if should_stop is not None and should_stop():
                     print("\nstopped."); return
-                auto_care_step(sct, last, time.time())
+                if autocare_needed(sct):
+                    autocare_service(sct, should_stop)         # eat-to-full / timer use
                 time.sleep(0.5)
         except KeyboardInterrupt:
             print()
@@ -1335,6 +1406,7 @@ def launch_gui():
     finish_default = bool(CONFIG["detect_finished"])
     care_default = bool(CONFIG.get("autocare"))
     care_cfg = {it["name"]: it for it in CONFIG.get("autocare_items", [])}
+    hold_default = CONFIG.get("autocare_hold", 5.5)
     CARE_NAMES = ("food", "water", "heal")
 
     root = tk.Tk()
@@ -1445,8 +1517,13 @@ def launch_gui():
                 every = 0
             items.append({"name": name, "on": bool(v["on"].get()),
                           "key": v["key"].get().strip(), "every": every})
+        try:
+            hold = max(0.0, float(v_carehold.get() or 5.5))
+        except ValueError:
+            hold = 5.5
         # keep any HUD watchers already in the file (calibrated separately)
         _write_calib_keys({"autocare": bool(v_caremaster.get()),
+                           "autocare_hold": hold,
                            "autocare_items": items,
                            "autocare_watch": _read_calib().get("autocare_watch",
                                                                CONFIG.get("autocare_watch", []))})
@@ -1507,6 +1584,10 @@ def launch_gui():
         ttk.Entry(row, textvariable=v_key, width=6).grid(row=0, column=2, padx=4)
         ttk.Entry(row, textvariable=v_every, width=10).grid(row=0, column=3, sticky="w")
         care_vars[name] = {"on": v_on, "key": v_key, "every": v_every}
+    hold_row = ttk.Frame(care); hold_row.pack(fill="x", padx=8, pady=(3, 0))
+    ttk.Label(hold_row, text="use-animation wait (sec, ~how long one eat/drink takes):").pack(side="left")
+    v_carehold = tk.StringVar(value=str(hold_default))
+    ttk.Entry(hold_row, textvariable=v_carehold, width=6).pack(side="left", padx=4)
     crow = ttk.Frame(care); crow.pack(fill="x", padx=8, pady=(2, 2))
     ttk.Button(crow, text="Save auto-care", command=lambda: save_autocare()).pack(side="left")
     ttk.Button(crow, text="HUD test (emergency heal)",
