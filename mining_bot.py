@@ -1463,6 +1463,7 @@ def launch_gui():
     SCRIPT = os.path.abspath(__file__)
     NEWCON = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 
+    load_champion("champion.json")                    # so the lead field shows the real value
     load_calibration()                                # reflect saved settings in the toggles
     restart_default = bool(CONFIG["restart"])
     finish_default = bool(CONFIG["detect_finished"])
@@ -1566,9 +1567,14 @@ def launch_gui():
                 f"Updated to v{latest}.\nClose and reopen the app to use it."))
 
     def save_opts():
+        try:
+            lead_s = max(0.0, min(0.35, float(v_lead.get()) / 1000.0))
+        except (ValueError, tk.TclError):
+            lead_s = CONFIG.get("lead", 0.1)
         _write_calib_keys({"restart": bool(v_restart.get()),
                            "detect_finished": bool(v_finish.get()),
-                           "tune_lead": bool(v_tune.get())})
+                           "tune_lead": bool(v_tune.get()),
+                           "lead": round(lead_s, 4)})
 
     def save_autocare():
         items = []
@@ -1663,8 +1669,15 @@ def launch_gui():
                     command=save_opts).pack(anchor="w", padx=8, pady=1)
     ttk.Checkbutton(opt, text="Stop when crafting finishes", variable=v_finish,
                     command=save_opts).pack(anchor="w", padx=8, pady=1)
-    ttk.Checkbutton(opt, text="Auto-tune lead (uncheck = freeze at champion value)",
+    ttk.Checkbutton(opt, text="Auto-tune lead (uncheck = freeze at the value below)",
                     variable=v_tune, command=save_opts).pack(anchor="w", padx=8, pady=1)
+    leadrow = ttk.Frame(opt); leadrow.pack(anchor="w", padx=8, pady=1)
+    ttk.Label(leadrow, text="Lead (ms):").pack(side="left")
+    v_lead = tk.StringVar(value=str(int(round(CONFIG.get("lead", 0.1) * 1000))))
+    ttk.Entry(leadrow, textvariable=v_lead, width=6).pack(side="left", padx=4)
+    ttk.Button(leadrow, text="Set", command=save_opts).pack(side="left")
+    ttk.Label(leadrow, text="start value; used as-is when auto-tune is off",
+              foreground="#888").pack(side="left", padx=8)
     ttk.Checkbutton(opt, text="Debug logging (show detection each frame)",
                     variable=v_debug).pack(anchor="w", padx=8, pady=1)
 
