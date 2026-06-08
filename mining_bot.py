@@ -60,10 +60,11 @@ UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/Gamerhacker137/mining-b
 # ----------------------------------------------------------------------------
 CONFIG = {
     # Bounding box of the skill-check RING on screen, in pixels.
-    # Calibrated from real captures: ring centre ~ (1272, 536) on a 2560x1080
-    # screen (screen-centre), outer radius ~52 px. 200x200 box centred on it.
-    # If your resolution differs, centre this box on the middle of your screen.
-    "region": {"left": 1172, "top": 436, "width": 200, "height": 200},
+    # Measured on a real 2560x1080 game: ring centre = screen-centre (1280, 540),
+    # radius ~51 px. The box is ~2x the ring diameter so the ring sits at ~0.52 of the
+    # half-box (matches r_inner/r_outer below). If your resolution differs, recalibrate
+    # with --box-ring (reliable) or --autocalibrate, or centre this box on your screen.
+    "region": {"left": 1180, "top": 440, "width": 200, "height": 200},
 
     # HSV colour ranges (OpenCV H is 0–179). Tuned to the real ring:
     # bright saturated red pointer, bright blue target arc. The dark-navy ring
@@ -914,7 +915,16 @@ def auto_calibrate(path=CALIB_PATH, tries=40, gap=0.25, save=True):
     cv2.imwrite(preview, vis)
 
     if save:
-        out = {
+        # MERGE into any existing calibration.json so we don't wipe the user's
+        # restart_clicks / craftq_region / autocare settings -- only update the ring.
+        out = {}
+        if os.path.exists(path):
+            try:
+                with open(path) as f:
+                    out = json.load(f)
+            except Exception:
+                out = {}
+        out.update({
             "region": region,
             "ring": {"cx": round(cx, 1), "cy": round(cy, 1), "r": round(r, 1)},
             "screen": {"width": sw, "height": sh},
@@ -922,7 +932,7 @@ def auto_calibrate(path=CALIB_PATH, tries=40, gap=0.25, save=True):
             "r_inner": CONFIG["r_inner"], "r_outer": CONFIG["r_outer"],
             "red": CONFIG["red"], "blue": CONFIG["blue"],
             "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        }
+        })
         with open(path, "w") as f:
             json.dump(out, f, indent=2)
         print(f"  -> saved {path}  (loaded automatically next run)")
@@ -1145,6 +1155,30 @@ def box_picker(out_name="_box_pick.json", scale=None, mag=12, mag_px=31, prompt=
               f"\"width\": {w}, \"height\": {h}}}")
         print(f"  -> as a click point (box centre): {region['center']}")
     return region
+
+
+def calibrate_ring_box():
+    """Manual ring calibration -- more reliable than --autocalibrate (which can
+    over-measure the radius and build too big a capture box). You box the RING tightly;
+    we expand that into the proper capture region (centred on the ring, sized so the
+    ring sits at ~0.52 of the half-box, matching r_inner/r_outer) and save it to
+    calibration.json. Trigger the minigame so the ring is visible during capture."""
+    print("Trigger the minigame so the RING is on screen, then box it TIGHTLY\n"
+          "(just around the dark ring circle).")
+    r = box_picker(out_name=None, countdown=4,
+                   prompt="Box the skill-check RING tightly (around the circle)")
+    if not r:
+        print("cancelled -- ring not calibrated."); return
+    cx = r["left"] + r["width"] / 2.0
+    cy = r["top"] + r["height"] / 2.0
+    rad = (r["width"] + r["height"]) / 4.0            # ring radius from the boxed circle
+    half = int(round(rad / 0.52))                     # validated: ring at ~0.52 of half-box
+    region = {"left": int(round(cx - half)), "top": int(round(cy - half)),
+              "width": half * 2, "height": half * 2}
+    _write_calib_keys({"region": region,
+                       "ring": {"cx": round(cx, 1), "cy": round(cy, 1), "r": round(rad, 1)}})
+    print(f"\nsaved ring calibration -> region={region}  (ring r={rad:.0f})")
+    print("Loads automatically next run. Sanity-check with --calibrate.")
 
 
 def setup_wizard(path=CALIB_PATH):
@@ -1618,6 +1652,7 @@ def launch_gui():
     grid = ttk.Frame(cal); grid.pack(fill="x", padx=4, pady=4)
     tools = [
         ("Setup / Calibrate (wizard)", ["--setup"]),
+        ("Box the ring (recommended)", ["--box-ring"]),
         ("Auto-find ring", ["--autocalibrate"]),
         ("Detection preview", ["--calibrate"]),
         ("Test restart clicks", ["--restart-test"]),
@@ -1666,6 +1701,7 @@ if __name__ == "__main__":
     ap.add_argument("--champion", default="champion.json", help="genome exported from the web lab")
     ap.add_argument("--grid", action="store_true", help="screenshot + labeled pixel grid to read click coords")
     ap.add_argument("--box-picker", action="store_true", help="interactive: drag a box on a screenshot (1px magnifier) and save its coords")
+    ap.add_argument("--box-ring", action="store_true", help="box the skill-check ring to set the capture region (reliable alternative to --autocalibrate)")
     ap.add_argument("--mousepos", action="store_true", help="live-print mouse pos to calibrate restart clicks")
     ap.add_argument("--restart-test", action="store_true", help="dry-run the restart click sequence once")
     ap.add_argument("--craftq-test", action="store_true", help="live-print CRAFT QUEUE detection (finished check)")
@@ -1698,6 +1734,8 @@ if __name__ == "__main__":
         screen_grid()
     elif args.box_picker:
         box_picker()
+    elif args.box_ring:
+        calibrate_ring_box()
     elif args.mousepos:
         mouse_pos()
     elif args.restart_test:
