@@ -172,7 +172,7 @@ CONFIG = {
     "distill_bar_region": None,        # the gradient temperature bar (box it on a live run)
     "distill_cool_key": "a",           # A/Left = cool  (marker moves LEFT)
     "distill_heat_key": "d",           # D/Right = heat (marker moves RIGHT)
-    "distill_green": [[35, 70, 80], [85, 255, 255]],   # the green target band colour
+    "distill_green": [[40, 55, 120], [88, 255, 255]],  # the green target band colour (measured)
     "distill_deadband": 0.04,          # +-fraction of the bar around band-centre = "good enough"
     "distill_rate": 0.08,              # min seconds between key taps (pulse, don't spam)
 }
