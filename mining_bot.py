@@ -175,6 +175,12 @@ CONFIG = {
     "distill_green": [[40, 55, 120], [88, 255, 255]],  # the green target band colour (measured)
     "distill_deadband": 0.04,          # +-fraction of the bar around band-centre = "good enough"
     "distill_rate": 0.08,              # min seconds between key taps (pulse, don't spam)
+    # Auto-START a run: click the green "Begin" button on the prepare screen. The bot
+    # only clicks when that button is actually showing + ENABLED (bright green in its
+    # region), then keeps clicking it after each run for hands-free farming. Calibrate
+    # by boxing the Begin button with --calibrate-begin.
+    "distill_begin_click": None,       # screen [x, y] of the Begin button (box centre)
+    "distill_begin_region": None,      # box over Begin -> detect when it's enabled (green)
 }
 
 
@@ -243,7 +249,8 @@ def load_calibration(path=CALIB_PATH):
                 "restart", "detect_finished", "tune_lead",
                 "autocare", "autocare_hold", "autocare_items", "autocare_watch",
                 "minigame", "distill_bar_region", "distill_cool_key", "distill_heat_key",
-                "distill_green", "distill_deadband", "distill_rate"):
+                "distill_green", "distill_deadband", "distill_rate",
+                "distill_begin_click", "distill_begin_region"):
         if key in data:
             CONFIG[key] = data[key]
     scr = data.get("screen", {})
@@ -886,6 +893,21 @@ def detect_distill(sct):
     return (marker, lo, hi, True)
 
 
+def _distill_begin_ready(sct):
+    """True when the green 'Begin' button is showing AND enabled (bright green fills its
+    region) -- used to auto-start a distillation run."""
+    reg = CONFIG.get("distill_begin_region")
+    if not reg:
+        return False
+    try:
+        r = grab(sct, reg)
+        hsv = cv2.cvtColor(r, cv2.COLOR_BGR2HSV)
+        green = cv2.inRange(hsv, np.array([40, 70, 70]), np.array([90, 255, 255]))
+        return cv2.countNonZero(green) / float(r.shape[0] * r.shape[1]) > 0.35
+    except Exception:
+        return False
+
+
 def run_distillation(should_stop=None):
     """Hold the spirit run in the target temperature range: keep the WHITE marker inside
     the GREEN band by tapping cool (A) / heat (D). Pressure rises only when the marker is
@@ -896,9 +918,14 @@ def run_distillation(should_stop=None):
         return
     cool, heat = CONFIG["distill_cool_key"], CONFIG["distill_heat_key"]
     dead = CONFIG.get("distill_deadband", 0.04)
+    begin_pt = CONFIG.get("distill_begin_click")              # auto-start: click "Begin" (continuous)
+    last_begin = 0.0
+    await_begin = None                                        # set when we click Begin, until the bar shows
     gone_since = None
     seen = False                                              # don't "end" before a run appears
     held = None                                               # currently HELD key (bang-bang control)
+    if begin_pt:
+        print("Auto-Begin ON: will click the green Begin button to start each run.")
 
     def set_hold(which):                                      # hold cool/heat continuously to keep up
         nonlocal held
@@ -923,13 +950,23 @@ def run_distillation(should_stop=None):
                 marker, lo, hi, present = detect_distill(sct)
                 if not present:
                     set_hold(None)
-                    if seen:                                  # only end AFTER we've played a run
+                    if begin_pt:                              # CONTINUOUS: click Begin to (re)start
+                        if await_begin is not None:
+                            # we clicked Begin -- if no bar shows up, the run didn't start
+                            if t - await_begin > 4.5:
+                                print("\n[distill] Begin didn't start a run -- out of Fermented Mash "
+                                      "/ water, or your inventory is full. Stopping."); return
+                        elif _distill_begin_ready(sct):
+                            _set_cursor(begin_pt[0], begin_pt[1]); time.sleep(0.05); _click()
+                            last_begin = t; await_begin = t; seen = False
+                            print("\n[distill] clicked Begin...")
+                    elif seen:                                # manual: end AFTER we've played a run
                         if gone_since is None:
                             gone_since = t
                         elif t - gone_since > 2.0:
                             print("\ndistillation run ended - stopping."); return
-                    time.sleep(0.04); continue
-                seen = True; gone_since = None
+                    time.sleep(0.05); continue
+                seen = True; gone_since = None; await_begin = None
                 if marker is None:
                     set_hold(None); time.sleep(0.02); continue
                 centre = (lo + hi) / 2.0                       # aim for the band centre
@@ -958,6 +995,20 @@ def calibrate_distill():
                        "minigame": "distillation"})
     print(f"saved distill_bar_region = {r['left']},{r['top']} {r['width']}x{r['height']}")
     print("Verify with --distill-test, then run the bot in Distillation mode.")
+
+
+def calibrate_begin():
+    """Box the green 'Begin' button on the Distillation prepare screen so the bot can
+    auto-start runs (click it, and detect when it's enabled). Open the prepare screen
+    first so the button is visible during capture."""
+    print("Open the Distillation Control PREPARE screen (with the green Begin button), then box it.")
+    r = box_picker(out_name=None, countdown=4, prompt="Box the green 'Begin' button")
+    if not r:
+        print("cancelled."); return
+    _write_calib_keys({"distill_begin_click": r["center"],
+                       "distill_begin_region": {k: r[k] for k in ("left", "top", "width", "height")}})
+    print(f"saved Begin click {r['center']}. The bot will now auto-start distillation runs,")
+    print("and STOP if a Begin doesn't start a run (out of mash/water or inventory full).")
 
 
 def distill_test():
@@ -1716,6 +1767,7 @@ def launch_gui():
         _write_calib_keys({"restart": bool(v_restart.get()),
                            "detect_finished": bool(v_finish.get()),
                            "tune_lead": bool(v_tune.get()),
+                           "autostart": bool(v_autostart.get()),
                            "lead": round(lead_s, 4)})
 
     def save_autocare():
@@ -1832,6 +1884,9 @@ def launch_gui():
               foreground="#888").pack(side="left", padx=8)
     ttk.Checkbutton(opt, text="Debug logging (show detection each frame)",
                     variable=v_debug).pack(anchor="w", padx=8, pady=1)
+    v_autostart = tk.BooleanVar(value=bool(_read_calib().get("autostart")))
+    ttk.Checkbutton(opt, text="Auto-start when this window opens (waits for the minigame)",
+                    variable=v_autostart, command=save_opts).pack(anchor="w", padx=8, pady=1)
 
     # --- Auto-care: eat / drink / heal on hotbar keys --------------------
     care = ttk.LabelFrame(root, text="Auto-care  (press a hotbar key to eat / drink / heal)")
@@ -1880,6 +1935,7 @@ def launch_gui():
         ("Craft-queue test", ["--craftq-test"]),
         ("Box picker", ["--box-picker"]),
         ("Calibrate distillation", ["--calibrate-distill"]),
+        ("Calibrate Begin button", ["--calibrate-begin"]),
         ("Distillation test", ["--distill-test"]),
     ]
     for i, (label, args) in enumerate(tools):
@@ -1908,6 +1964,9 @@ def launch_gui():
     log(first if not os.path.exists(CALIB_PATH) else "Ready. Press START, or re-calibrate above.\n")
     root.protocol("WM_DELETE_WINDOW", on_close)
     drain_log()
+    if v_autostart.get():                             # auto-start: begin watching right away
+        log("Auto-start on -- starting automatically (waiting for the minigame)...")
+        root.after(1500, start_bot)
     root.mainloop()
 
 
@@ -1931,6 +1990,7 @@ if __name__ == "__main__":
     ap.add_argument("--autocare", action="store_true", help="run ONLY auto-care (eat/drink/heal), no mining")
     ap.add_argument("--autocare-test", action="store_true", help="live-print auto-care HUD watcher fractions")
     ap.add_argument("--calibrate-distill", action="store_true", help="box the distillation temperature bar")
+    ap.add_argument("--calibrate-begin", action="store_true", help="box the green Begin button for auto-start")
     ap.add_argument("--distill-test", action="store_true", help="live-print distillation marker vs target band")
     ap.add_argument("--distill", action="store_true", help="run the distillation minigame bot (temperature hold)")
     ap.add_argument("--gui", action="store_true", help="open the desktop control panel (start/stop, calibrate, options)")
@@ -1974,6 +2034,8 @@ if __name__ == "__main__":
         autocare_run()
     elif args.calibrate_distill:
         calibrate_distill()
+    elif args.calibrate_begin:
+        calibrate_begin()
     elif args.distill_test:
         distill_test()
     elif args.distill or CONFIG.get("minigame") == "distillation":
