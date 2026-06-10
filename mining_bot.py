@@ -898,6 +898,7 @@ def run_distillation(should_stop=None):
     dead, rate = CONFIG.get("distill_deadband", 0.04), CONFIG.get("distill_rate", 0.08)
     last_act = 0.0
     gone_since = None
+    seen = False                                              # don't "end" before a run appears
     with mss.mss() as sct:
         while True:
             if should_stop is not None and should_stop():
@@ -905,12 +906,13 @@ def run_distillation(should_stop=None):
             t = time.time()
             marker, lo, hi, present = detect_distill(sct)
             if not present:
-                if gone_since is None:
-                    gone_since = t
-                elif t - gone_since > 2.0:
-                    print("\ndistillation run ended - stopping."); return
+                if seen:                                      # only end AFTER we've played a run
+                    if gone_since is None:
+                        gone_since = t
+                    elif t - gone_since > 2.0:
+                        print("\ndistillation run ended - stopping."); return
                 time.sleep(0.04); continue
-            gone_since = None
+            seen = True; gone_since = None
             if marker is not None and t - last_act >= rate:
                 centre = (lo + hi) / 2.0
                 if marker < centre - dead:
