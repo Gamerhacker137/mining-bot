@@ -1671,8 +1671,48 @@ def launch_gui():
 
     root = tk.Tk()
     root.title("Minigame Bot")
-    root.geometry("680x760")
-    root.minsize(580, 560)
+    root.geometry("700x780")
+    root.minsize(600, 580)
+
+    # --- dark theme -----------------------------------------------------
+    BG, CARD, TXT, SUB, BORDER = "#0d1117", "#161b22", "#e6edf3", "#8b949e", "#30363d"
+    GREEN, RED, HOVER = "#238636", "#da3633", "#21262d"
+    root.configure(bg=BG)
+    style = ttk.Style()
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    style.configure(".", background=BG, foreground=TXT, font=("Segoe UI", 10),
+                    fieldbackground=CARD, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
+    style.configure("TFrame", background=BG)
+    style.configure("TLabel", background=BG, foreground=TXT)
+    style.configure("Sub.TLabel", foreground=SUB)
+    style.configure("Title.TLabel", font=("Segoe UI", 16, "bold"))
+    style.configure("TLabelframe", background=BG, bordercolor=BORDER, relief="solid", borderwidth=1)
+    style.configure("TLabelframe.Label", background=BG, foreground=SUB, font=("Segoe UI", 10, "bold"))
+    style.configure("TButton", background=CARD, foreground=TXT, bordercolor=BORDER,
+                    focuscolor=BG, padding=6, relief="flat")
+    style.map("TButton", background=[("active", HOVER), ("disabled", "#11151a")],
+              foreground=[("disabled", "#5a636d")])
+    style.configure("Start.TButton", background=GREEN, foreground="white",
+                    font=("Segoe UI", 11, "bold"), padding=9)
+    style.map("Start.TButton", background=[("active", "#2ea043"), ("disabled", "#11251a")],
+              foreground=[("disabled", "#5a7d64")])
+    style.configure("Stop.TButton", background=RED, foreground="white",
+                    font=("Segoe UI", 11, "bold"), padding=9)
+    style.map("Stop.TButton", background=[("active", "#f85149"), ("disabled", "#2a1416")],
+              foreground=[("disabled", "#8a5a5c")])
+    style.configure("TCheckbutton", background=BG, foreground=TXT, focuscolor=BG)
+    style.map("TCheckbutton", background=[("active", BG)], indicatorcolor=[("selected", GREEN)])
+    style.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=TXT,
+                    arrowcolor=TXT, bordercolor=BORDER, padding=3)
+    style.map("TCombobox", fieldbackground=[("readonly", CARD)], foreground=[("readonly", TXT)])
+    style.configure("TEntry", fieldbackground=CARD, foreground=TXT, bordercolor=BORDER,
+                    insertcolor=TXT, padding=3)
+    root.option_add("*TCombobox*Listbox.background", CARD)
+    root.option_add("*TCombobox*Listbox.foreground", TXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", GREEN)
 
     log_q = queue.Queue()
     stop_event = threading.Event()
@@ -1689,7 +1729,7 @@ def launch_gui():
             pass
 
     def set_running():
-        status.config(text="● RUNNING", foreground="#1a7f37")
+        status.config(text="● RUNNING", foreground="#3fb950")
         start_btn.config(state="disabled"); stop_btn.config(state="normal")
 
     def set_stopped():
@@ -1837,19 +1877,19 @@ def launch_gui():
         root.after(150, root.destroy)
 
     # --- layout ----------------------------------------------------------
-    pad = {"padx": 6, "pady": 4}
-    top = ttk.Frame(root); top.pack(fill="x", **pad)
-    ttk.Label(top, text="Minigame Bot", font=("Segoe UI", 15, "bold")).pack(side="left")
-    ttk.Label(top, text=f"v{__version__}", foreground="#888").pack(side="left", padx=6)
-    status = ttk.Label(top, text="● Stopped", foreground="#888", font=("Segoe UI", 11, "bold"))
+    pad = {"padx": 10, "pady": 5}
+    top = ttk.Frame(root); top.pack(fill="x", padx=10, pady=(10, 4))
+    ttk.Label(top, text="Minigame Bot", style="Title.TLabel").pack(side="left")
+    ttk.Label(top, text=f"v{__version__}", style="Sub.TLabel").pack(side="left", padx=8, pady=(6, 0))
+    status = ttk.Label(top, text="● Stopped", foreground=SUB, font=("Segoe UI", 11, "bold"))
     status.pack(side="right")
-    ttk.Button(top, text="Check for updates", command=updates_check).pack(side="right", padx=6)
+    ttk.Button(top, text="Check for updates", command=updates_check).pack(side="right", padx=8)
 
     runbar = ttk.Frame(root); runbar.pack(fill="x", **pad)
-    start_btn = ttk.Button(runbar, text="▶  START", command=start_bot)
-    start_btn.pack(side="left", expand=True, fill="x", padx=3)
-    stop_btn = ttk.Button(runbar, text="■  STOP", command=stop_bot, state="disabled")
-    stop_btn.pack(side="left", expand=True, fill="x", padx=3)
+    start_btn = ttk.Button(runbar, text="▶  START", command=start_bot, style="Start.TButton")
+    start_btn.pack(side="left", expand=True, fill="x", padx=(0, 4))
+    stop_btn = ttk.Button(runbar, text="■  STOP", command=stop_bot, state="disabled", style="Stop.TButton")
+    stop_btn.pack(side="left", expand=True, fill="x", padx=(4, 0))
 
     mgbar = ttk.Frame(root); mgbar.pack(fill="x", **pad)
     ttk.Label(mgbar, text="Minigame:").pack(side="left")
@@ -1953,9 +1993,11 @@ def launch_gui():
 
     logframe = ttk.LabelFrame(root, text="Log")
     logframe.pack(fill="both", expand=True, **pad)
-    txt = scrolledtext.ScrolledText(logframe, height=12, wrap="word",
-                                    font=("Consolas", 9), state="disabled")
-    txt.pack(fill="both", expand=True, padx=4, pady=4)
+    txt = scrolledtext.ScrolledText(logframe, height=12, wrap="word", font=("Consolas", 9),
+                                    state="disabled", background="#0a0e14", foreground="#9fb0c0",
+                                    insertbackground=TXT, relief="flat", borderwidth=0,
+                                    highlightthickness=0)
+    txt.pack(fill="both", expand=True, padx=6, pady=6)
 
     def drain_log():
         try:
