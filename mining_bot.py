@@ -161,6 +161,20 @@ CONFIG = {
     "autocare_watch": [],
     #   {"name":"food","on":true,"key":"9","region":{"left":..,"top":..,"width":..,"height":..},
     #    "lo":[H,S,V],"hi":[H,S,V],"low_frac":0.5,"full_frac":0.9,"max_uses":12,"out_retry":600}
+
+    # --- which minigame to play -------------------------------------------------
+    # "skillcheck" = the rotating ring (mining/winemaking/cooking/etc., handled by run()).
+    # "distillation" = the temperature-hold: keep the WHITE marker inside the GREEN
+    # target band on the gradient bar; A/Left = cool (move left), D/Right = heat (move
+    # right). Pressure rises whenever the marker is OUTSIDE the band (and tanks quality),
+    # so the whole job is to hold it in the band. Calibrate the bar with --calibrate-distill.
+    "minigame": "skillcheck",
+    "distill_bar_region": None,        # the gradient temperature bar (box it on a live run)
+    "distill_cool_key": "a",           # A/Left = cool  (marker moves LEFT)
+    "distill_heat_key": "d",           # D/Right = heat (marker moves RIGHT)
+    "distill_green": [[35, 70, 80], [85, 255, 255]],   # the green target band colour
+    "distill_deadband": 0.04,          # +-fraction of the bar around band-centre = "good enough"
+    "distill_rate": 0.08,              # min seconds between key taps (pulse, don't spam)
 }
 
 
@@ -227,7 +241,9 @@ def load_calibration(path=CALIB_PATH):
     for key in ("r_inner", "r_outer", "red", "blue",
                 "restart_clicks", "craftq_region", "lead", "aim",
                 "restart", "detect_finished", "tune_lead",
-                "autocare", "autocare_hold", "autocare_items", "autocare_watch"):
+                "autocare", "autocare_hold", "autocare_items", "autocare_watch",
+                "minigame", "distill_bar_region", "distill_cool_key", "distill_heat_key",
+                "distill_green", "distill_deadband", "distill_rate"):
         if key in data:
             CONFIG[key] = data[key]
     scr = data.get("screen", {})
@@ -841,6 +857,108 @@ def run(debug=False, should_stop=None):
             if t - fps_t >= 1.0:
                 print(f"\r[{fps_n} fps]   ", end="", flush=True)
                 fps_n = 0; fps_t = t
+
+
+def detect_distill(sct):
+    """Read the distillation temperature bar. Returns (marker, lo, hi, present):
+    marker = white current-temp position (0..1 across the bar), lo/hi = the green
+    target band edges (0..1), present = whether a bar was found. Nones when off-screen."""
+    bar = CONFIG.get("distill_bar_region")
+    if not bar:
+        return (None, None, None, False)
+    img = grab(sct, bar)
+    h, w = img.shape[:2]
+    if w < 4:
+        return (None, None, None, False)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    # green target band: columns that are mostly the band's green
+    g = cv2.inRange(hsv, np.array(CONFIG["distill_green"][0]), np.array(CONFIG["distill_green"][1]))
+    gcol = g.sum(axis=0) > (h * 0.35 * 255)
+    xs = np.where(gcol)[0]
+    if len(xs) < 2:
+        return (None, None, None, False)                 # no band -> run not showing
+    lo, hi = xs.min() / w, xs.max() / w
+    # white marker: the near-white vertical line (high V, low S). Pick the strongest
+    # white column; if none, fall back to None so we just hold.
+    white = cv2.inRange(hsv, np.array([0, 0, 205]), np.array([179, 55, 255]))
+    wcol = white.sum(axis=0)
+    marker = (int(np.argmax(wcol)) / w) if wcol.max() > h * 0.3 * 255 else None
+    return (marker, lo, hi, True)
+
+
+def run_distillation(should_stop=None):
+    """Hold the spirit run in the target temperature range: keep the WHITE marker inside
+    the GREEN band by tapping cool (A) / heat (D). Pressure rises only when the marker is
+    OUT of band, so simply holding it there keeps quality high. Ends when the bar vanishes."""
+    print("Distillation control. Start a run so the bar is on screen.  Ctrl+C to stop.")
+    if not CONFIG.get("distill_bar_region"):
+        print("Not calibrated -- run --calibrate-distill (box the temperature bar) first.")
+        return
+    cool, heat = CONFIG["distill_cool_key"], CONFIG["distill_heat_key"]
+    dead, rate = CONFIG.get("distill_deadband", 0.04), CONFIG.get("distill_rate", 0.08)
+    last_act = 0.0
+    gone_since = None
+    with mss.mss() as sct:
+        while True:
+            if should_stop is not None and should_stop():
+                print("\nstopped."); return
+            t = time.time()
+            marker, lo, hi, present = detect_distill(sct)
+            if not present:
+                if gone_since is None:
+                    gone_since = t
+                elif t - gone_since > 2.0:
+                    print("\ndistillation run ended - stopping."); return
+                time.sleep(0.04); continue
+            gone_since = None
+            if marker is not None and t - last_act >= rate:
+                centre = (lo + hi) / 2.0
+                if marker < centre - dead:
+                    keyboard.press(heat)               # below band -> heat (move right)
+                    act = f"heat  m{marker:.2f} -> [{lo:.2f},{hi:.2f}]"
+                elif marker > centre + dead:
+                    keyboard.press(cool)               # above band -> cool (move left)
+                    act = f"cool  m{marker:.2f} -> [{lo:.2f},{hi:.2f}]"
+                else:
+                    act = f"hold  m{marker:.2f} in [{lo:.2f},{hi:.2f}]"
+                last_act = t
+                print(f"\r[distill] {act}        ", end="", flush=True)
+            time.sleep(0.02)
+
+
+def calibrate_distill():
+    """Box the distillation temperature bar so the bot can read the marker + green band.
+    Start a real run first so the bar is visible during capture."""
+    print("Start a distillation run so the gradient bar is on screen, then box it.")
+    r = box_picker(out_name=None, countdown=4,
+                   prompt="Box the TEMPERATURE gradient bar (the long blue->green->red strip)")
+    if not r:
+        print("cancelled."); return
+    _write_calib_keys({"distill_bar_region": {k: r[k] for k in ("left", "top", "width", "height")},
+                       "minigame": "distillation"})
+    print(f"saved distill_bar_region = {r['left']},{r['top']} {r['width']}x{r['height']}")
+    print("Verify with --distill-test, then run the bot in Distillation mode.")
+
+
+def distill_test():
+    """Live-print the distillation reading (marker vs green band) to verify calibration."""
+    if not CONFIG.get("distill_bar_region"):
+        print("Not calibrated -- run --calibrate-distill first."); return
+    print("Watching the distillation bar. Start a run; move temp to see the marker shift. Ctrl+C to stop.\n")
+    with mss.mss() as sct:
+        try:
+            while True:
+                marker, lo, hi, present = detect_distill(sct)
+                if not present:
+                    msg = "no bar (run not on screen / green not detected)"
+                else:
+                    m = f"{marker:.2f}" if marker is not None else "--"
+                    inb = (marker is not None and lo <= marker <= hi)
+                    msg = f"marker={m}  band=[{lo:.2f},{hi:.2f}]  {'IN BAND' if inb else 'out'}"
+                print("\r" + msg + "          ", end="", flush=True)
+                time.sleep(0.1)
+        except KeyboardInterrupt:
+            print()
 
 
 def calibrate():
@@ -1506,8 +1624,12 @@ def launch_gui():
         try:
             load_champion("champion.json")
             load_calibration()
+            if v_minigame.get() == "Distillation":
+                CONFIG["minigame"] = "distillation"
             if care_only:
                 autocare_run(should_stop=stop_event.is_set)   # auto-care alone, no mining
+            elif CONFIG.get("minigame") == "distillation":
+                run_distillation(should_stop=stop_event.is_set)
             else:
                 run(debug=debug, should_stop=stop_event.is_set)
         except Exception as e:
@@ -1649,11 +1771,21 @@ def launch_gui():
     stop_btn = ttk.Button(runbar, text="■  STOP", command=stop_bot, state="disabled")
     stop_btn.pack(side="left", expand=True, fill="x", padx=3)
 
-    hkbar = ttk.Frame(root); hkbar.pack(fill="x", **pad)
-    ttk.Label(hkbar, text="Start/Stop hotkey (works while in-game):").pack(side="left")
+    mgbar = ttk.Frame(root); mgbar.pack(fill="x", **pad)
+    ttk.Label(mgbar, text="Minigame:").pack(side="left")
+    MG = {"skillcheck": "Skill-check", "distillation": "Distillation"}
+    v_minigame = tk.StringVar(value=MG.get(CONFIG.get("minigame", "skillcheck"), "Skill-check"))
+    def on_minigame_change(*_):
+        _write_calib_keys({"minigame": "distillation" if v_minigame.get() == "Distillation" else "skillcheck"})
+        log(f"Minigame set to {v_minigame.get()}.")
+    mg_combo = ttk.Combobox(mgbar, textvariable=v_minigame, width=14, state="readonly",
+                            values=["Skill-check", "Distillation"])
+    mg_combo.pack(side="left", padx=6)
+    mg_combo.bind("<<ComboboxSelected>>", on_minigame_change)
+    ttk.Label(mgbar, text="   Hotkey:").pack(side="left")
     _hk0 = _read_calib().get("hotkey", "F8")
     v_hotkey = tk.StringVar(value=_hk0 if _hk0 in HOTKEYS else "F8")
-    hk_combo = ttk.Combobox(hkbar, textvariable=v_hotkey, width=8, state="readonly",
+    hk_combo = ttk.Combobox(mgbar, textvariable=v_hotkey, width=8, state="readonly",
                             values=list(HOTKEYS.keys()))
     hk_combo.pack(side="left", padx=6)
     hk_combo.bind("<<ComboboxSelected>>", on_hotkey_change)
@@ -1727,6 +1859,8 @@ def launch_gui():
         ("Test restart clicks", ["--restart-test"]),
         ("Craft-queue test", ["--craftq-test"]),
         ("Box picker", ["--box-picker"]),
+        ("Calibrate distillation", ["--calibrate-distill"]),
+        ("Distillation test", ["--distill-test"]),
     ]
     for i, (label, args) in enumerate(tools):
         ttk.Button(grid, text=label, command=lambda a=args, l=label: launch_tool(a, l)
@@ -1776,6 +1910,9 @@ if __name__ == "__main__":
     ap.add_argument("--craftq-test", action="store_true", help="live-print CRAFT QUEUE detection (finished check)")
     ap.add_argument("--autocare", action="store_true", help="run ONLY auto-care (eat/drink/heal), no mining")
     ap.add_argument("--autocare-test", action="store_true", help="live-print auto-care HUD watcher fractions")
+    ap.add_argument("--calibrate-distill", action="store_true", help="box the distillation temperature bar")
+    ap.add_argument("--distill-test", action="store_true", help="live-print distillation marker vs target band")
+    ap.add_argument("--distill", action="store_true", help="run the distillation minigame bot (temperature hold)")
     ap.add_argument("--gui", action="store_true", help="open the desktop control panel (start/stop, calibrate, options)")
     ap.add_argument("--update", action="store_true", help="download + install the latest version (if newer)")
     ap.add_argument("--version", action="store_true", help="print the version and exit")
@@ -1815,6 +1952,15 @@ if __name__ == "__main__":
         autocare_test()
     elif args.autocare:
         autocare_run()
+    elif args.calibrate_distill:
+        calibrate_distill()
+    elif args.distill_test:
+        distill_test()
+    elif args.distill or CONFIG.get("minigame") == "distillation":
+        try:
+            run_distillation()
+        except KeyboardInterrupt:
+            print("\nstopped.")
     else:
         try:
             run(debug=args.debug)
