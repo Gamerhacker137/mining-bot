@@ -10,6 +10,6 @@
 !/run.bat
 !/MiningBot.bat
 !/version.json
-!/templates/
-/templates/*
-!/templates/*.png
+!/minigames/
+minigames/skillcheck/champion.json
+minigames/distillation/champion.json

@@ -1,4 +1,4 @@
-# Mining bot — setup
+# Minigame bot — setup
 
 A skill-check helper for the FiveM crafting/mining minigame. It watches the
 skill-check ring, presses the right key at the right moment, and (optionally)
@@ -72,7 +72,8 @@ It only acts **between skill-checks**, so it never disrupts a press. Tick **"Aut
 - (Command line: `python mining_bot.py --update`, or `--version` to see the version.)
 
 ## Notes
-- Keep the **`templates/`** folder next to `mining_bot.py` — it holds the digit (1–4)
-  recognizers the bot needs. (They're resolution-independent, so they work on any screen.)
+- Each minigame lives in **`minigames/`** — `skillcheck/` (its digit `templates/` +
+  `champion.json`) and `distillation/`. Keep that folder next to `mining_bot.py`.
+  The digit templates are resolution-independent, so they work on any screen.
 - `calibration.json` is specific to **your** screen resolution, HUD scale and camera —
   don't copy someone else's. If you change resolution, run setup again.

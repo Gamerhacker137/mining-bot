@@ -193,10 +193,15 @@ def load_champion(path):
     it only understands the lead/aim genome), and tells 'no file' apart from a
     real parse error so a silent fallback to defaults isn't mistaken for success.
     """
+    here = os.path.dirname(os.path.abspath(__file__))
     if not os.path.isabs(path) and not os.path.exists(path):
-        beside = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+        beside = os.path.join(here, path)
         if os.path.exists(beside):
             path = beside
+    if not os.path.exists(path):                          # backward-compat: old flat champion.json
+        legacy = os.path.join(here, "champion.json")
+        if os.path.exists(legacy):
+            path = legacy
     if not os.path.exists(path):
         print(f"(no champion at {path} - using defaults: "
               f"lead={CONFIG['lead']*1000:.0f} ms aim={CONFIG['aim']*100:.0f}%)")
@@ -612,7 +617,10 @@ def region_from_ring(ring, screen_w, screen_h):
     return {"left": left, "top": top, "width": side, "height": side}
 
 
-TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATE_DIR = os.path.join(_HERE, "minigames", "skillcheck", "templates")
+if not os.path.isdir(TEMPLATE_DIR):                  # backward-compat with the old flat layout
+    TEMPLATE_DIR = os.path.join(_HERE, "templates")
 _TEMPLATES = None
 def _load_templates():
     global _TEMPLATES
@@ -1652,7 +1660,7 @@ def launch_gui():
     SCRIPT = os.path.abspath(__file__)
     NEWCON = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 
-    load_champion("champion.json")                    # so the lead field shows the real value
+    load_champion("minigames/skillcheck/champion.json")                    # so the lead field shows the real value
     load_calibration()                                # reflect saved settings in the toggles
     restart_default = bool(CONFIG["restart"])
     finish_default = bool(CONFIG["detect_finished"])
@@ -1662,7 +1670,7 @@ def launch_gui():
     CARE_NAMES = ("food", "water", "heal")
 
     root = tk.Tk()
-    root.title("Mining Bot")
+    root.title("Minigame Bot")
     root.geometry("680x760")
     root.minsize(580, 560)
 
@@ -1693,7 +1701,7 @@ def launch_gui():
         old = sys.stdout
         sys.stdout = _Writer()
         try:
-            load_champion("champion.json")
+            load_champion("minigames/skillcheck/champion.json")
             load_calibration()
             if v_minigame.get() == "Distillation":
                 CONFIG["minigame"] = "distillation"
@@ -1737,7 +1745,7 @@ def launch_gui():
             subprocess.Popen([PY, SCRIPT] + args, creationflags=NEWCON)
             log(f"Opened '{label}' in a separate window -- follow the prompts there.")
         except Exception as e:
-            messagebox.showerror("Mining Bot", f"Couldn't open {label}:\n{e}")
+            messagebox.showerror("Minigame Bot", f"Couldn't open {label}:\n{e}")
 
     def updates_check():
         log("Checking for updates...")
@@ -1746,17 +1754,17 @@ def launch_gui():
             if status == "available":
                 root.after(0, lambda: (
                     threading.Thread(target=lambda: apply_update(latest), daemon=True).start()
-                    if messagebox.askyesno("Mining Bot",
+                    if messagebox.askyesno("Minigame Bot",
                         f"Update v{latest} is available.\nDownload and install it now?") else None))
             elif status == "disabled":
-                root.after(0, lambda: messagebox.showinfo("Mining Bot",
+                root.after(0, lambda: messagebox.showinfo("Minigame Bot",
                     "Auto-update isn't set up for this copy yet."))
         threading.Thread(target=worker, daemon=True).start()
 
     def apply_update(latest):
         status, _ = check_for_update(apply=True, log=lambda m: log_q.put(str(m) + "\n"))
         if status == "updated":
-            root.after(0, lambda: messagebox.showinfo("Mining Bot",
+            root.after(0, lambda: messagebox.showinfo("Minigame Bot",
                 f"Updated to v{latest}.\nClose and reopen the app to use it."))
 
     def save_opts():
@@ -1831,7 +1839,7 @@ def launch_gui():
     # --- layout ----------------------------------------------------------
     pad = {"padx": 6, "pady": 4}
     top = ttk.Frame(root); top.pack(fill="x", **pad)
-    ttk.Label(top, text="Mining Bot", font=("Segoe UI", 15, "bold")).pack(side="left")
+    ttk.Label(top, text="Minigame Bot", font=("Segoe UI", 15, "bold")).pack(side="left")
     ttk.Label(top, text=f"v{__version__}", foreground="#888").pack(side="left", padx=6)
     status = ttk.Label(top, text="● Stopped", foreground="#888", font=("Segoe UI", 11, "bold"))
     status.pack(side="right")
@@ -1980,7 +1988,7 @@ if __name__ == "__main__":
     ap.add_argument("--autocalibrate", action="store_true", help="auto-find the ring on screen + save calibration.json, then exit")
     ap.add_argument("--setup", action="store_true", help="guided one-time calibration for a new machine -> writes calibration.json (give this to a friend)")
     ap.add_argument("--debug", action="store_true", help="run + log live detection every frame")
-    ap.add_argument("--champion", default="champion.json", help="genome exported from the web lab")
+    ap.add_argument("--champion", default="minigames/skillcheck/champion.json", help="genome exported from the web lab")
     ap.add_argument("--grid", action="store_true", help="screenshot + labeled pixel grid to read click coords")
     ap.add_argument("--box-picker", action="store_true", help="interactive: drag a box on a screenshot (1px magnifier) and save its coords")
     ap.add_argument("--box-ring", action="store_true", help="box the skill-check ring to set the capture region (reliable alternative to --autocalibrate)")
