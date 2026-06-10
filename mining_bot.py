@@ -895,37 +895,55 @@ def run_distillation(should_stop=None):
         print("Not calibrated -- run --calibrate-distill (box the temperature bar) first.")
         return
     cool, heat = CONFIG["distill_cool_key"], CONFIG["distill_heat_key"]
-    dead, rate = CONFIG.get("distill_deadband", 0.04), CONFIG.get("distill_rate", 0.08)
-    last_act = 0.0
+    dead = CONFIG.get("distill_deadband", 0.04)
     gone_since = None
     seen = False                                              # don't "end" before a run appears
-    with mss.mss() as sct:
-        while True:
-            if should_stop is not None and should_stop():
-                print("\nstopped."); return
-            t = time.time()
-            marker, lo, hi, present = detect_distill(sct)
-            if not present:
-                if seen:                                      # only end AFTER we've played a run
-                    if gone_since is None:
-                        gone_since = t
-                    elif t - gone_since > 2.0:
-                        print("\ndistillation run ended - stopping."); return
-                time.sleep(0.04); continue
-            seen = True; gone_since = None
-            if marker is not None and t - last_act >= rate:
-                centre = (lo + hi) / 2.0
+    held = None                                               # currently HELD key (bang-bang control)
+
+    def set_hold(which):                                      # hold cool/heat continuously to keep up
+        nonlocal held
+        if which == held:
+            return
+        if held == "heat":
+            keyboard.keyUp(heat)
+        elif held == "cool":
+            keyboard.keyUp(cool)
+        held = which
+        if which == "heat":
+            keyboard.keyDown(heat)
+        elif which == "cool":
+            keyboard.keyDown(cool)
+
+    try:
+        with mss.mss() as sct:
+            while True:
+                if should_stop is not None and should_stop():
+                    print("\nstopped."); return
+                t = time.time()
+                marker, lo, hi, present = detect_distill(sct)
+                if not present:
+                    set_hold(None)
+                    if seen:                                  # only end AFTER we've played a run
+                        if gone_since is None:
+                            gone_since = t
+                        elif t - gone_since > 2.0:
+                            print("\ndistillation run ended - stopping."); return
+                    time.sleep(0.04); continue
+                seen = True; gone_since = None
+                if marker is None:
+                    set_hold(None); time.sleep(0.02); continue
+                centre = (lo + hi) / 2.0                       # aim for the band centre
                 if marker < centre - dead:
-                    keyboard.press(heat)               # below band -> heat (move right)
-                    act = f"heat  m{marker:.2f} -> [{lo:.2f},{hi:.2f}]"
+                    set_hold("heat")                          # below band -> heat (move right)
                 elif marker > centre + dead:
-                    keyboard.press(cool)               # above band -> cool (move left)
-                    act = f"cool  m{marker:.2f} -> [{lo:.2f},{hi:.2f}]"
+                    set_hold("cool")                          # above band -> cool (move left)
                 else:
-                    act = f"hold  m{marker:.2f} in [{lo:.2f},{hi:.2f}]"
-                last_act = t
-                print(f"\r[distill] {act}        ", end="", flush=True)
-            time.sleep(0.02)
+                    set_hold(None)                            # in the sweet spot -> let go
+                print(f"\r[distill] {held or 'hold'}  m{marker:.2f} band[{lo:.2f},{hi:.2f}]      ",
+                      end="", flush=True)
+                time.sleep(0.02)
+    finally:
+        set_hold(None)                                        # never leave a key stuck down
 
 
 def calibrate_distill():
