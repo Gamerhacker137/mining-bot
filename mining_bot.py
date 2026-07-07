@@ -1164,9 +1164,15 @@ def restart_minigame():
             _click(); time.sleep(0.25)                    # real press+hold (instant click is dropped)
             print(f"  -> restart click {i + 1} at ({x}, {y})")
         if CONFIG["restart_alt"]:
-            time.sleep(0.1); keyboard.keyUp("alt")
+            time.sleep(0.1)
     except Exception as e:
         print(f"  -> restart click failed: {e}")
+    finally:
+        if CONFIG["restart_alt"]:
+            try:
+                keyboard.keyUp("alt")                     # never leave Alt held, even on a failed click
+            except Exception:
+                pass
 
 
 def _cursor_pos():
@@ -1523,14 +1529,15 @@ def autocare_run(should_stop=None):
 
 
 def autocare_test():
-    """Live-print each HUD watcher's fill fraction, to set its colour range + min_frac.
+    """Live-print each HUD watcher's fill fraction, to set its colour range + low_frac.
     Add watchers to CONFIG['autocare_watch'] first (get the region from --box-picker),
     then drain a stat and watch its number fall past the threshold. Ctrl+C to stop."""
     watch = CONFIG.get("autocare_watch", [])
     if not watch:
         print("No watchers configured in CONFIG['autocare_watch']. Add one like:\n"
               '  {"name":"health","key":"8","region":{...from --box-picker...},\n'
-              '   "lo":[0,120,80],"hi":[10,255,255],"min_frac":0.35,"cooldown":15}\n'
+              '   "lo":[0,120,80],"hi":[10,255,255],"low_frac":0.35,"full_frac":0.9,\n'
+              '   "max_uses":12,"out_retry":600,"cooldown":15}\n'
               "then re-run --autocare-test.")
         return
     print("Watching auto-care HUD regions. Drain a stat to see its fraction drop. Ctrl+C to stop.\n")
@@ -1743,8 +1750,10 @@ def launch_gui():
         try:
             load_champion("minigames/skillcheck/champion.json")
             load_calibration()
-            if v_minigame.get() == "Distillation":
-                CONFIG["minigame"] = "distillation"
+            # the dropdown is the source of truth: calibration tools (--calibrate-distill)
+            # can write a different 'minigame' into calibration.json while the GUI is open
+            CONFIG["minigame"] = ("distillation" if v_minigame.get() == "Distillation"
+                                  else "skillcheck")
             if care_only:
                 autocare_run(should_stop=stop_event.is_set)   # auto-care alone, no mining
             elif CONFIG.get("minigame") == "distillation":
