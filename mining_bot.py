@@ -1214,6 +1214,11 @@ def auto_calibrate(path=CALIB_PATH, tries=40, gap=0.25, save=True):
             "red": CONFIG["red"], "blue": CONFIG["blue"],
             "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         })
+        tags = set(out.get("estimated_keys", [])) - {"region"}   # region is now real
+        if tags:
+            out["estimated_keys"] = sorted(tags)
+        else:
+            out.pop("estimated_keys", None)
         with open(path, "w") as f:
             json.dump(out, f, indent=2)
         print(f"  -> saved {path}  (loaded automatically next run)")
@@ -1495,6 +1500,7 @@ def setup_wizard(path=CALIB_PATH):
                 data = json.load(f)
         except Exception:
             data = {}
+    wrote = set()                                     # keys given REAL values this run
 
     # 1) ring -- auto. auto_calibrate() OVERWRITES the file, so run it FIRST then reload.
     if ask("STEP 1/3  Auto-find the skill-check ring? Put the minigame on screen. [Y/n] "):
@@ -1510,6 +1516,7 @@ def setup_wizard(path=CALIB_PATH):
         r = box_picker(out_name=None, prompt="Box the CRAFT QUEUE panel (bottom-right)")
         if r:
             data["craftq_region"] = {k: r[k] for k in ("left", "top", "width", "height")}
+            wrote.add("craftq_region")
             print(f"  craftq_region = {data['craftq_region']}")
 
     # 3) restart: HOLD Alt opens the GUI -> click once to free the locked cursor
@@ -1523,10 +1530,16 @@ def setup_wizard(path=CALIB_PATH):
                 mon = sct.monitors[1]
             centre = [mon["left"] + mon["width"] // 2, mon["top"] + mon["height"] // 2]
             data["restart_clicks"] = [centre, p["center"]]
+            wrote.add("restart_clicks")
             print(f"  restart_clicks = {data['restart_clicks']}  (1st = free-cursor @ centre)")
         else:
             print("  skipped -- set restart False, or re-run --setup.")
 
+    tags = set(data.get("estimated_keys", [])) - wrote     # real values clear the tag
+    if tags:
+        data["estimated_keys"] = sorted(tags)
+    else:
+        data.pop("estimated_keys", None)
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
     print(f"\nSaved {path}")
@@ -1644,12 +1657,69 @@ def _read_calib():
     return {}
 
 
-def _write_calib_keys(updates):
-    """Merge `updates` into calibration.json (preserving the ring calibration etc.)."""
+def _write_calib_keys(updates, estimated=()):
+    """Merge `updates` into calibration.json (preserving the ring calibration etc.).
+    Keys listed in `estimated` are screen-scaled guesses: they're tagged in
+    'estimated_keys' until a real calibration writes them, so the GUI can show
+    which values still deserve a proper calibration."""
     data = _read_calib()
     data.update(updates)
+    tags = set(data.get("estimated_keys", []))
+    tags -= {k for k in updates if k not in estimated}   # a real write clears the tag
+    tags |= set(estimated)
+    if tags:
+        data["estimated_keys"] = sorted(tags)
+    else:
+        data.pop("estimated_keys", None)
     with open(CALIB_PATH, "w") as f:
         json.dump(data, f, indent=2)
+
+
+REF_W, REF_H = 2560, 1080            # the screen every hardcoded CONFIG default was measured on
+
+
+def _scaled_defaults(sw, sh):
+    """Screen-proportional first guesses for a machine with no calibration: capture
+    region centred on screen (the game draws the ring at screen centre, radius
+    ~RING_R_FRAC*height), craft-queue box + restart clicks scaled per-axis from the
+    2560x1080 reference layout. Good enough to start playing; tagged 'estimated'
+    until a real calibration replaces them."""
+    sx, sy = sw / float(REF_W), sh / float(REF_H)
+    half = int(round((RING_R_FRAC * sh) / 0.52))
+    return {
+        "region": {"left": sw // 2 - half, "top": sh // 2 - half,
+                   "width": 2 * half, "height": 2 * half},
+        "craftq_region": {"left": int(round(2120 * sx)), "top": int(round(975 * sy)),
+                          "width": int(round(425 * sx)), "height": int(round(85 * sy))},
+        "restart_clicks": [[sw // 2, sh // 2], [int(round(1398 * sx)), int(round(572 * sy))]],
+    }
+
+
+def apply_screen_defaults(save=False):
+    """Fill calibration gaps with screen-scaled estimates on a not-yet-calibrated
+    machine. No-op at the reference resolution, and never overwrites real values.
+    save=True also writes them to calibration.json tagged as estimated (so the GUI
+    shows what still deserves a proper calibration). Returns the estimated keys."""
+    calib = _read_calib()
+    try:
+        with mss.mss() as s:
+            mon = s.monitors[1]
+        sw, sh = mon["width"], mon["height"]
+    except Exception:
+        return []
+    if (sw, sh) == (REF_W, REF_H):
+        return []
+    guesses = _scaled_defaults(sw, sh)
+    missing = [k for k in ("region", "craftq_region", "restart_clicks") if k not in calib]
+    if not missing:
+        return []
+    for k in missing:
+        CONFIG[k] = guesses[k]
+    print(f"(estimated {', '.join(missing)} for this {sw}x{sh} screen - "
+          f"verify with the GUI's test buttons or run Auto-setup)")
+    if save:
+        _write_calib_keys({k: guesses[k] for k in missing}, estimated=missing)
+    return missing
 
 
 def _version_tuple(s):
@@ -1824,6 +1894,7 @@ def launch_gui():
         try:
             load_champion("minigames/skillcheck/champion.json")
             load_calibration()
+            apply_screen_defaults()               # new PC? fill gaps with scaled estimates
             # the dropdown is the source of truth: calibration tools (--calibrate-distill)
             # can write a different 'minigame' into calibration.json while the GUI is open
             CONFIG["minigame"] = ("distillation" if v_minigame.get() == "Distillation"
@@ -1849,6 +1920,19 @@ def launch_gui():
     def start_bot():
         if state["thread"]:
             return
+        calib = _read_calib()                         # pre-flight: don't start blind
+        if v_minigame.get() == "Distillation":
+            if not calib.get("distill_bar_region"):
+                messagebox.showwarning("Minigame Bot",
+                    "Distillation isn't calibrated yet — click 'Calibrate distillation' "
+                    "(with a run on screen) first.")
+                return
+        elif "region" not in calib:
+            if not messagebox.askyesno("Minigame Bot",
+                    "The ring isn't calibrated on this PC yet, so the bot may not see the "
+                    "minigame.\n\nRecommended: click ⚡ Auto-setup first (with the ring on "
+                    "screen).\n\nStart anyway?"):
+                return
         save_opts(); save_autocare()                  # persist current settings for this run
         stop_event.clear()
         t = threading.Thread(target=bot_worker,
@@ -2059,8 +2143,107 @@ def launch_gui():
     ttk.Checkbutton(care, text="Auto-care only (no mining) when I press START",
                     variable=v_careonly).pack(anchor="w", padx=10, pady=(0, 4))
 
-    cal = ttk.LabelFrame(root, text="Setup & calibration  (each opens its own window)")
+    cal = ttk.LabelFrame(root, text="Setup & calibration  (tools open their own window)")
     cal.pack(fill="x", **pad)
+
+    # --- one-click Auto-setup + live status ------------------------------
+    setup_bar = ttk.Frame(cal); setup_bar.pack(fill="x", padx=6, pady=(6, 2))
+    auto_btn = ttk.Button(setup_bar, text="⚡ Auto-setup", style="Start.TButton",
+                          command=lambda: auto_setup())
+    auto_btn.pack(side="left")
+    ttk.Label(setup_bar, text="one click — get the minigame RING on screen first, then press this",
+              style="Sub.TLabel").pack(side="left", padx=10)
+    ST_COL = {"ok": "#3fb950", "est": "#d29922", "warn": "#d29922", "off": SUB, "bad": "#f85149"}
+    strows = ttk.Frame(cal); strows.pack(fill="x", padx=10, pady=(2, 0))
+    status_rows = {}
+    for _k in ("ring", "craftq", "restart", "distill"):
+        _l = ttk.Label(strows, text="", font=("Segoe UI", 9))
+        _l.pack(anchor="w")
+        status_rows[_k] = _l
+
+    def refresh_setup_status():
+        c = _read_calib()
+        est = set(c.get("estimated_keys", []))
+        try:
+            with mss.mss() as _s:
+                _m = _s.monitors[1]
+            sw, sh = _m["width"], _m["height"]
+        except Exception:
+            sw = sh = 0
+
+        def setrow(k, state_, text):
+            status_rows[k].config(text=text, foreground=ST_COL[state_])
+
+        if "region" not in c:
+            setrow("ring", "bad", "✗ ring: not calibrated — click Auto-setup with the ring on screen")
+        else:
+            scr = c.get("screen") or {}
+            if scr and sw and (scr.get("width"), scr.get("height")) != (sw, sh):
+                setrow("ring", "warn", f"! ring: calibrated for {scr.get('width')}x{scr.get('height')} "
+                                       f"but this screen is {sw}x{sh} — re-run Auto-setup")
+            elif "region" in est:
+                setrow("ring", "est", "~ ring: estimated — verify with Detection preview")
+            else:
+                setrow("ring", "ok", "✓ ring: calibrated")
+        if "craftq_region" in c:
+            if "craftq_region" in est:
+                setrow("craftq", "est", "~ craft queue: estimated for this screen — check with Craft-queue test")
+            else:
+                setrow("craftq", "ok", "✓ craft queue: calibrated")
+        else:
+            setrow("craftq", "off", "· craft queue: not set (used by 'stop when crafting finishes')")
+        if "restart_clicks" in c:
+            if "restart_clicks" in est:
+                setrow("restart", "est", "~ restart clicks: estimated — dry-run with Test restart clicks")
+            else:
+                setrow("restart", "ok", "✓ restart clicks: calibrated")
+        else:
+            setrow("restart", "off", "· restart clicks: not set (used by auto-restart)")
+        if c.get("distill_bar_region"):
+            setrow("distill", "ok", "✓ distillation: bar calibrated"
+                   + ("" if c.get("distill_begin_click") else "  (Begin button not set — no auto-start)"))
+        else:
+            setrow("distill", "off", "· distillation: not calibrated (only needed for Distillation mode)")
+
+    def auto_setup():
+        if state["thread"]:
+            messagebox.showinfo("Minigame Bot", "Stop the bot first, then run Auto-setup.")
+            return
+        if not messagebox.askokcancel("Auto-setup",
+                "One-click setup:\n\n"
+                "1)  FiveM in fullscreen-BORDERLESS\n"
+                "2)  trigger the minigame so the RING is on screen\n\n"
+                "Click OK while the ring is visible — finding it takes ~5-15 s."):
+            return
+        auto_btn.config(state="disabled")
+
+        def worker():
+            old = sys.stdout
+            sys.stdout = _Writer()                    # route auto_calibrate prints to the log
+            try:
+                region = auto_calibrate()             # finds the ring, writes region + screen
+                est_keys = apply_screen_defaults(save=True) if region else []
+            except Exception as e:
+                region, est_keys = None, []
+                print(f"[auto-setup] error: {e}")
+            finally:
+                sys.stdout = old
+
+            def finish():
+                auto_btn.config(state="normal")
+                refresh_setup_status()
+                if region:
+                    extra = ("\n\nRestart clicks + the craft-queue box were ESTIMATED for your "
+                             "screen — if a restart click misses, run 'Test restart clicks', "
+                             "then the wizard for just that step." if est_keys else "")
+                    messagebox.showinfo("Auto-setup", "Ring calibrated — press START." + extra)
+                else:
+                    messagebox.showwarning("Auto-setup",
+                        "Couldn't find the ring. Get the minigame ring on screen and try "
+                        "again (or use 'Box the ring' to set it by hand).")
+            root.after(0, finish)
+        threading.Thread(target=worker, daemon=True).start()
+
     grid = ttk.Frame(cal); grid.pack(fill="x", padx=4, pady=4)
     tools = [
         ("Setup / Calibrate (wizard)", ["--setup"]),
@@ -2087,6 +2270,8 @@ def launch_gui():
                                     highlightthickness=0)
     txt.pack(fill="both", expand=True, padx=6, pady=6)
 
+    calib_mtime = {"v": -1}                           # -1 so the first tick always refreshes
+
     def drain_log():
         try:
             while True:
@@ -2096,9 +2281,17 @@ def launch_gui():
                 txt.configure(state="disabled")
         except queue.Empty:
             pass
+        try:                                          # a tool saved calibration.json -> refresh status
+            mt = os.path.getmtime(CALIB_PATH) if os.path.exists(CALIB_PATH) else None
+        except OSError:
+            mt = None
+        if mt != calib_mtime["v"]:
+            calib_mtime["v"] = mt
+            refresh_setup_status()
         root.after(80, drain_log)
 
-    first = "Welcome! First time: click 'Setup / Calibrate (wizard)'. Then press START.\n"
+    first = ("Welcome! Two-click setup:  1) trigger the minigame so the RING is on screen,  "
+             "2) click ⚡ Auto-setup.  Then press START.\n")
     log(first if not os.path.exists(CALIB_PATH) else "Ready. Press START, or re-calibrate above.\n")
     root.protocol("WM_DELETE_WINDOW", on_close)
     drain_log()
@@ -2152,6 +2345,7 @@ if __name__ == "__main__":
         sys.exit(0)
     load_champion(args.champion)
     load_calibration()                 # override region from calibration.json if present
+    apply_screen_defaults()            # new PC? fill any gaps with screen-scaled estimates
     if args.calibrate:
         calibrate()
     elif args.grid:

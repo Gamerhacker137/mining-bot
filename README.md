@@ -21,18 +21,16 @@ re-opens the minigame after a miss until the craft queue is empty.
    - open the **control panel** (the app window).
    > If it installed Python on a clean machine, it may ask you to **close the window and
    > double-click `setup.bat` again** so Windows picks up the new install — that's normal.
-2. In the control panel, click **"Setup / Calibrate (wizard)"**. It has 3 quick steps:
-   - **Ring** — put the skill-check minigame on screen; it auto-finds it.
-   - **Craft queue** — start a craft so the bottom-right panel shows; drag a box around it.
-   - **Restart action** — hold **Left Alt** to open the crafting GUI; drag a box around
-     the action you click to restart, e.g. "Speedup Crafting". (The bot left-clicks
-     screen-center first to free the cursor, then clicks your boxed action.)
-   In the box picker: **drag** to draw, **arrow keys / wasd** to fine-tune by 1px,
-   **Enter** to save, **Esc** to skip a step.
-3. Everything is saved to `calibration.json` — you never edit the code.
+2. In the control panel: trigger the minigame so the **RING** is on screen, then click
+   **⚡ Auto-setup**. It finds the ring on your screen and pre-fills the craft-queue box
+   and restart clicks, scaled to your resolution. The Setup panel shows what's
+   **✓ calibrated**, **~ estimated**, or **✗ missing** at all times.
+3. Press **START** — that's it. Everything lands in `calibration.json`; you never edit code.
 
-If you don't craft (e.g. cuffs/hotwiring), you can skip the craft-queue and restart steps,
-and untick those options in the control panel.
+If an auto-restart click ever misses, run **Test restart clicks**, then use the
+**Setup / Calibrate (wizard)** to box just that step (in the box picker: **drag** to draw,
+**arrows / wasd** = 1px nudge, **Enter** = save, **Esc** = skip). If you don't craft
+(e.g. cuffs/hotwiring), untick the craft-queue and restart options instead.
 
 ## Running it
 - Double-click **`MiningBot.bat`** to open the control panel, then press **START**.

@@ -48,6 +48,12 @@ if not defined PY (
 :haspy
 echo Using Python: %PY%
 echo.
+REM Fast path: everything already installed? Skip pip entirely (instant re-runs).
+"%PY%" -c "import mss, numpy, cv2, pydirectinput" >nul 2>nul
+if not errorlevel 1 (
+    echo Packages already installed - skipping install.
+    goto launch
+)
 echo Installing required packages...
 "%PY%" -m pip install --upgrade pip
 "%PY%" -m pip install -r requirements.txt
@@ -58,11 +64,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
+:launch
 echo.
 echo ============================================
 echo   Opening the control panel
 echo ============================================
-echo In the window: click "Setup / Calibrate (wizard)" first, then press START.
+echo In the window: get the minigame RING on screen, click AUTO-SETUP, then START.
 echo Have FiveM running in FULLSCREEN-BORDERLESS.
 echo.
 "%PY%" mining_bot.py --gui
