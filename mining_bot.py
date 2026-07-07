@@ -51,7 +51,7 @@ except Exception:                             # fallback (may not register in-ga
 # Version + auto-update. UPDATE_MANIFEST_URL is the RAW url of a version.json you host
 # (e.g. on GitHub). Empty = updates disabled. The check downloads newer files over the
 # old ones (backing up mining_bot.py to .bak). See --update / the GUI "Check for updates".
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/Gamerhacker137/mining-bot/main/version.json"
 
 
@@ -133,6 +133,10 @@ CONFIG = {
     "detect_finished": True,         # stop when the CRAFT QUEUE panel vanishes (crafting jobs only)
     "craftq_region": {"left": 2120, "top": 975, "width": 425, "height": 85},
     "craftq_green_min": 0.3,         # >= this fraction of dark-green = panel present
+
+    # Beep when the bot stops ON ITS OWN (crafting finished / out of mash / error),
+    # so an AFK farm audibly announces it needs you. Toggle in the GUI.
+    "beep_on_stop": True,
 
     # --- auto-care: keep your character fed / hydrated / alive while it farms ----
     # Items are used by pressing a HOTBAR / quick-slot key -- set these to YOUR slots.
@@ -251,7 +255,7 @@ def load_calibration(path=CALIB_PATH):
     CONFIG["region"] = reg
     for key in ("r_inner", "r_outer", "red", "blue",
                 "restart_clicks", "craftq_region", "lead", "aim",
-                "restart", "detect_finished", "tune_lead",
+                "restart", "detect_finished", "tune_lead", "beep_on_stop",
                 "autocare", "autocare_hold", "autocare_items", "autocare_watch",
                 "minigame", "distill_bar_region", "distill_cool_key", "distill_heat_key",
                 "distill_green", "distill_deadband", "distill_rate",
@@ -700,6 +704,40 @@ def read_number(frame):
     return None
 
 
+SCHED_HORIZON = 0.08   # s: commit to a scheduled press only this close to the aim
+                       # moment, so the omega estimate it relies on is barely stale
+
+
+def _sleep_until(t_target):
+    """Sleep until time.perf_counter() == t_target with ~sub-ms accuracy: coarse
+    sleep first, then spin the last ~2 ms (OS sleep granularity is too coarse for
+    press timing that's tuned in 1 ms steps)."""
+    while True:
+        dt = t_target - time.perf_counter()
+        if dt <= 0:
+            return
+        if dt > 0.003:
+            time.sleep(dt - 0.002)
+
+
+def _beep(kind="done"):
+    """Audible alert for unattended stops (crafting finished / out of mash / error).
+    winsound ships with Python on Windows -- no new dependency; silently skipped
+    if unavailable or the beep_on_stop option is off."""
+    if not CONFIG.get("beep_on_stop", True):
+        return
+    try:
+        import winsound
+        if kind == "done":
+            for f in (880, 1320):
+                winsound.Beep(f, 180)
+        else:
+            for _ in range(3):
+                winsound.Beep(600, 250)
+    except Exception:
+        pass
+
+
 def run(debug=False, should_stop=None):
     """Main play loop. `should_stop` (optional) is a no-arg callable polled each frame;
     when it returns True the loop exits cleanly -- the GUI uses it to STOP gracefully
@@ -711,7 +749,8 @@ def run(debug=False, should_stop=None):
     prev_needle = prev_t = None
     omega = 0.0                                  # estimated needle angular speed (rad/s)
     cached_num = None                            # last number read (refreshed away from zone)
-    fps_t = time.time(); fps_n = 0
+    num_pending = None                           # digit seen once; must match a 2nd frame to be trusted
+    fps_t = time.perf_counter(); fps_n = 0
     last_dbg = 0.0
 
     # --- auto-tune state ---
@@ -723,6 +762,7 @@ def run(debug=False, should_stop=None):
     hits = games = 0
     combo = 0                                    # hits this game (mirrors the on-screen COMBO xN)
     prev_combo = -1                              # combo at the previous fail
+    best = {"combo": -1, "lead": lead}           # highest combo survived so far + the lead that did it
     gone_since = None                            # when the ring first went absent (None = present)
     pending = None                               # {"zone":..,"deadline":..} press in flight (debounce)
     awaiting_restart = False                      # clicked restart, waiting for the ring to return
@@ -731,13 +771,14 @@ def run(debug=False, should_stop=None):
     last_care_check = 0.0
     seen_ring = False                             # have we ever seen the ring? (don't "finish" at cold start)
 
-    with mss.mss() as sct:
+    sct = mss.mss()
+    try:
         while True:
             if should_stop is not None and should_stop():
                 print("\nstopped.")
                 return
-            t = time.time()
-            frame = grab(sct, CONFIG["region"])
+            t = time.perf_counter()              # not time.time(): it isn't reliably sub-ms on
+            frame = grab(sct, CONFIG["region"])  # Windows, and the lead is tuned in 1 ms steps
             needle, z_start, z_arc, _ = detect(frame)
 
             # auto-care can't happen during a skill-check, so when a stat goes low we set
@@ -760,6 +801,7 @@ def run(debug=False, should_stop=None):
                     moved = abs((z_start - pending["zone"] + math.pi) % TAU - math.pi)
                     if moved > math.radians(12):                       # zone jumped = next round = HIT
                         hits += 1; combo += 1; pending = None
+                        cached_num = None; num_pending = None          # new round -> re-read the digit
                     elif t > pending["deadline"]:                      # neither advanced nor failed
                         pending = None                                 # stale -> re-arm pressing
             else:
@@ -768,6 +810,7 @@ def run(debug=False, should_stop=None):
                 elif (t - gone_since) > CONFIG["fail_gone"]:
                     if CONFIG["detect_finished"] and seen_ring and not craft_queue_present(sct):
                         print(f"\ncrafting finished (combo x{combo}) - stopping.")   # queue gone = DONE
+                        _beep("done")
                         return
                     if need_refill:
                         # We stopped ON PURPOSE to eat -- NOT a real miss, so don't tune
@@ -778,9 +821,11 @@ def run(debug=False, should_stop=None):
                         need_refill = False
                         if CONFIG["restart"]:
                             restart_minigame()
-                            restart_t = time.time(); awaiting_restart = True
+                            restart_t = time.perf_counter(); awaiting_restart = True
                     elif combo > 0 or pending is not None:             # a real FAIL (missed)
                         games += 1
+                        if combo > best["combo"]:                      # remember what this lead survived
+                            best["combo"], best["lead"] = combo, lead
                         if CONFIG.get("tune_lead", True):              # live hill-climb (explore)
                             if combo <= prev_combo:                    # didn't beat last game -> turn around
                                 lead_dir = -lead_dir
@@ -795,7 +840,7 @@ def run(debug=False, should_stop=None):
                         if CONFIG["restart"]:
                             autocare_service(sct, should_stop)         # also top up at a real stop if low
                             restart_minigame()
-                            restart_t = time.time(); awaiting_restart = True
+                            restart_t = time.perf_counter(); awaiting_restart = True
 
             # --- a restart click that didn't land: try again -----------------
             if awaiting_restart:
@@ -803,10 +848,11 @@ def run(debug=False, should_stop=None):
                     awaiting_restart = False                       # ring is back = new game started
                 elif CONFIG["detect_finished"] and not craft_queue_present(sct):
                     print("crafting finished - stopping.")         # queue vanished while waiting
+                    _beep("done")
                     return
-                elif time.time() - restart_t > CONFIG["restart_retry"]:
+                elif time.perf_counter() - restart_t > CONFIG["restart_retry"]:
                     print("  -> ring still gone, retrying restart")
-                    restart_minigame(); restart_t = time.time()
+                    restart_minigame(); restart_t = time.perf_counter()
 
             if debug and t - last_dbg > 0.3:
                 wpx = int(cv2.countNonZero(_num_box(frame)))
@@ -839,11 +885,19 @@ def run(debug=False, should_stop=None):
                 if cached_num is None:
                     n = read_number(frame)
                     if n in (1, 2, 3, 4):
-                        cached_num = n
+                        if n == num_pending:     # same digit 2 frames running -> trust it
+                            cached_num = n       # (one misread = wrong key = instant game over)
+                        num_pending = n
+                    else:
+                        num_pending = None
             else:
-                cached_num = None                # ring gone -> forget the number
+                cached_num = None; num_pending = None    # ring gone -> forget the number
 
-            if needle is not None and z_start is not None and abs(omega) > 1e-3 and not need_refill:
+            # one press in flight: don't fire again until the last press has been
+            # judged, so the cooldown<deadline gap can't drop a pending sample.
+            if (needle is not None and z_start is not None and abs(omega) > 1e-3
+                    and not need_refill and cached_num and pending is None
+                    and (t - last_press) > CONFIG["cooldown"]):
                 # (need_refill suppresses solving so the game ends and we can eat)
                 # project the needle forward by the press lead, then measure how far
                 # it has travelled INTO the zone from the entry edge, in the needle's
@@ -853,25 +907,44 @@ def run(debug=False, should_stop=None):
                 projected = needle + omega * lead
                 if omega >= 0:
                     into = (projected - z_start) % TAU                 # 0 at entry edge z_start
+                    wait = ((z_start + CONFIG["aim"] * z_arc - omega * lead - needle) % TAU) / omega
                 else:
                     into = (z_start + z_arc - projected) % TAU         # 0 at entry edge z_start+arc
-                ready = (CONFIG["aim"] * z_arc <= into <= z_arc)
-                # one press in flight: don't fire again until the last press has been
-                # judged, so the cooldown<deadline gap can't drop a pending sample.
-                if ready and cached_num and pending is None and (t - last_press) > CONFIG["cooldown"]:
+                    wait = ((needle - (z_start + (1.0 - CONFIG["aim"]) * z_arc - omega * lead)) % TAU) / -omega
+                # fire NOW if the projected needle is already inside the press window;
+                # otherwise the aim moment falls BETWEEN frames -- sleep to it exactly
+                # and press mid-frame. Without this the press is quantized to the
+                # capture rate (10-16 ms), which drowns out the 1-6 ms lead tuning.
+                press_t = None
+                if CONFIG["aim"] * z_arc <= into <= z_arc:
+                    press_t = t
+                elif wait <= SCHED_HORIZON:
+                    _sleep_until(t + wait)
+                    press_t = time.perf_counter()
+                if press_t is not None:
                     keyboard.press(str(cached_num))
-                    last_press = t
+                    last_press = press_t
                     print(f"\nPRESS {cached_num}  needle={math.degrees(needle):.0f}  "
                           f"zone={math.degrees(z_start):.0f}+{math.degrees(z_arc):.0f}  "
                           f"lead={lead*1000:.0f}ms  w={omega:.2f}")
-                    pending = {"zone": z_start, "deadline": t + 0.7}
-                    cached_num = None            # new number next round -> re-read
+                    pending = {"zone": z_start, "deadline": press_t + 0.7}
+                    cached_num = None; num_pending = None    # new number next round -> re-read
 
             # live FPS readout (updates in place)
             fps_n += 1
             if t - fps_t >= 1.0:
                 print(f"\r[{fps_n} fps]   ", end="", flush=True)
                 fps_n = 0; fps_t = t
+    finally:
+        sct.close()
+        # session summary on ANY exit -- STOP button, crafting finished, or Ctrl+C
+        if games or hits or combo:
+            bc = max(best["combo"], combo)                # count the game in progress too
+            bl = best["lead"] if best["combo"] >= combo else lead
+            print(f"\n--- session: {games} fail(s)  {hits} hits  best combo x{bc} "
+                  f"at lead={bl*1000:.0f} ms ---")
+            if CONFIG.get("tune_lead", True) and bc > 0:
+                print(f"    to keep it: set Lead (ms) to {bl*1000:.0f} in the GUI and untick auto-tune")
 
 
 def detect_distill(sct):
@@ -963,7 +1036,8 @@ def run_distillation(should_stop=None):
                             # we clicked Begin -- if no bar shows up, the run didn't start
                             if t - await_begin > 4.5:
                                 print("\n[distill] Begin didn't start a run -- out of Fermented Mash "
-                                      "/ water, or your inventory is full. Stopping."); return
+                                      "/ water, or your inventory is full. Stopping.")
+                                _beep("alert"); return
                         elif _distill_begin_ready(sct):
                             _set_cursor(begin_pt[0], begin_pt[1]); time.sleep(0.05); _click()
                             last_begin = t; await_begin = t; seen = False
@@ -972,7 +1046,7 @@ def run_distillation(should_stop=None):
                         if gone_since is None:
                             gone_since = t
                         elif t - gone_since > 2.0:
-                            print("\ndistillation run ended - stopping."); return
+                            print("\ndistillation run ended - stopping."); _beep("done"); return
                     time.sleep(0.05); continue
                 seen = True; gone_since = None; await_begin = None
                 if marker is None:
@@ -1762,6 +1836,7 @@ def launch_gui():
                 run(debug=debug, should_stop=stop_event.is_set)
         except Exception as e:
             log_q.put(f"\n[error] {e}\n")
+            _beep("alert")
         finally:
             sys.stdout = old
             try:
@@ -1825,6 +1900,7 @@ def launch_gui():
                            "detect_finished": bool(v_finish.get()),
                            "tune_lead": bool(v_tune.get()),
                            "autostart": bool(v_autostart.get()),
+                           "beep_on_stop": bool(v_beep.get()),
                            "lead": round(lead_s, 4)})
 
     def save_autocare():
@@ -1944,6 +2020,9 @@ def launch_gui():
     v_autostart = tk.BooleanVar(value=bool(_read_calib().get("autostart")))
     ttk.Checkbutton(opt, text="Auto-start when this window opens (waits for the minigame)",
                     variable=v_autostart, command=save_opts).pack(anchor="w", padx=8, pady=1)
+    v_beep = tk.BooleanVar(value=bool(CONFIG.get("beep_on_stop", True)))
+    ttk.Checkbutton(opt, text="Beep when the bot stops by itself (finished / out of stock / error)",
+                    variable=v_beep, command=save_opts).pack(anchor="w", padx=8, pady=1)
 
     # --- Auto-care: eat / drink / heal on hotbar keys --------------------
     care = ttk.LabelFrame(root, text="Auto-care  (press a hotbar key to eat / drink / heal)")
